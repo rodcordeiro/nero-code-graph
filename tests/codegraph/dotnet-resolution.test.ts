@@ -24,6 +24,106 @@ async function graph(files: Record<string, string>) {
 }
 
 describe("C# call resolution via CodeGraph", () => {
+  it("resolves explicit base calls only within the verified class hierarchy", async () => {
+    const cg = await graph({
+      "Ancestor.cs": "namespace Library; public class Ancestor { protected virtual void Run(int x) {} private void Hidden() {} }",
+      "Parent.cs": "namespace Library; public class Parent : Ancestor { protected void Run() {} }",
+      "Other.cs": "namespace Demo; public class Other { public void Run(int x) {} }",
+      "Child.cs": `namespace Demo;
+using Library;
+public class Child : Parent {
+  protected override void Run(int x) {
+    base.Run(x);
+    base.Hidden();
+  }
+  public void Start() { base.Run(); }
+}`,
+    });
+    for (const [caller, target, line] of [["Run", "Ancestor", 5], ["Start", "Parent", 8]] as const) {
+      const result = await cg.getNeighbors({ nodeId: `method:Child.cs#${caller}`, direction: "outgoing", relationFilter: ["calls"] });
+      expect(result.payload).toEqual({ hops: [expect.objectContaining({
+        to: `method:${target}.cs#Run`, provenance: "EXTRACTED", evidence: { file: "Child.cs", line },
+      })] });
+    }
+  });
+
+  it("keeps uncertain overload returns from confirming a receiver", async () => {
+    const cg = await graph({
+      "Service.cs": "namespace Demo; class Service { public void Send() {} }",
+      "Parent.cs": `namespace Demo;
+class Parent {
+  protected Service Build(int x) => null;
+  protected Service Build(string x) => null;
+  protected Service Make() => null;
+}`,
+      "Child.cs": `namespace Demo;
+class Child : global::Demo.Parent {
+  public void Start() {
+    var ambiguous = base.Build(1);
+    ambiguous.Send();
+    var resolved = base.Make();
+    resolved.Send();
+  }
+}`,
+    });
+    const result = await cg.getNeighbors({ nodeId: "method:Child.cs#Start", direction: "outgoing", relationFilter: ["calls"] });
+    expect(result.payload).toEqual({ hops: expect.arrayContaining([
+      expect.objectContaining({ to: "method:Parent.cs#Build", provenance: "AMBIGUOUS", evidence: { file: "Child.cs", line: 4 } }),
+      expect.objectContaining({ to: "method:Service.cs#Send", provenance: "AMBIGUOUS", evidence: { file: "Child.cs", line: 5 } }),
+      expect.objectContaining({ to: "method:Parent.cs#Make", provenance: "EXTRACTED", evidence: { file: "Child.cs", line: 6 } }),
+      expect.objectContaining({ to: "method:Service.cs#Send", provenance: "EXTRACTED", evidence: { file: "Child.cs", line: 7 } }),
+    ]) });
+  });
+
+  it("stops at interfaces, unresolved bases and cycles", async () => {
+    const cg = await graph({
+      "Contract.cs": "namespace Demo; interface Contract { void Run(); }",
+      "InterfaceChild.cs": "namespace Demo; class InterfaceChild : Contract { public void Start() { base.Run(); } }",
+      "ExternalChild.cs": "namespace Demo; class ExternalChild : External { public void Start() { base.Run(); } }",
+      "Parent.cs": "namespace Demo; class Parent : CycleChild { public void Run() {} }",
+      "CycleChild.cs": "namespace Demo; class CycleChild : Parent { public void Start() { base.Run(); } }",
+      "Bridge.cs": "namespace Demo; class Bridge : External { public void Run() {} }",
+      "LocalChild.cs": "namespace Demo; class LocalChild : Bridge { public void Start() { base.Run(); } }",
+    });
+    for (const [caller, target] of [
+      ["InterfaceChild", null], ["ExternalChild", null], ["CycleChild", "Parent"], ["LocalChild", "Bridge"],
+    ] as const) {
+      const result = await cg.getNeighbors({ nodeId: `method:${caller}.cs#Start`, direction: "outgoing", relationFilter: ["calls"] });
+      expect(result.payload).toEqual({ hops: target ? [
+        expect.objectContaining({ to: `method:${target}.cs#Run`, provenance: "AMBIGUOUS" }),
+      ] : [] });
+    }
+  });
+
+  it("does not confirm a hidden method or resolve a return type in the caller's namespace", async () => {
+    const cg = await graph({
+      "Ancestor.cs": "namespace Library; class Ancestor { protected void Run() {} protected void Build(int x) {} }",
+      "Parent.cs": `namespace Library;
+class Parent : Ancestor {
+  protected new System.Action Run = null;
+  protected void Build<T>(T value) where T : struct {}
+  protected Service Make() => null;
+}`,
+      "LibraryService.cs": "namespace Library; class Service { public void Send() {} }",
+      "DemoService.cs": "namespace Demo; class Service { public void Send() {} }",
+      "Child.cs": `namespace Demo;
+class Child : global::Library.Parent {
+  public void Start() {
+    base.Run();
+    base.Build(1);
+    var result = base.Make();
+    result.Send();
+  }
+}`,
+    });
+    const result = await cg.getNeighbors({ nodeId: "method:Child.cs#Start", direction: "outgoing", relationFilter: ["calls"] });
+    if (!("hops" in result.payload)) throw new Error("missing hops");
+    expect(result.payload.hops.filter(hop => hop.provenance === "EXTRACTED")).toEqual([
+      expect.objectContaining({ to: "method:Parent.cs#Make" }),
+      expect.objectContaining({ to: "method:LibraryService.cs#Send" }),
+    ]);
+    expect(result.payload.hops.some(hop => hop.to === "method:Ancestor.cs#Run")).toBe(false);
+  });
   it("does not confuse qualified property chains with static types and respects foreach/out binders", async () => {
     const cg = await graph({
       "Service.cs": "namespace Demo; public class Service { public void Send() {} }",

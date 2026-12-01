@@ -141,28 +141,34 @@ function maskLiterals(text: string): string {
   return out;
 }
 
-type ClassHit = { name: string; line: number; bodyStart: number; bodyEnd: number };
+type ClassHit = {
+  name: string; kind: string; generic: boolean; base: string | null; line: number;
+  bodyStart: number; bodyEnd: number;
+};
 type MethodHit = {
   name: string;
   line: number;
   owner: ClassHit;
   returnType: string;
   parameters: string;
+  modifiers: string[];
+  generic: boolean;
   bodyStart: number;
   bodyEnd: number;
 };
 type Source = {
-  path: string; text: string; namespace: string | null; usings: string[];
+  path: string; text: string; raw: string; namespace: string | null; usings: string[];
   classes: ClassHit[]; methods: MethodHit[];
 };
-type Binding = { name: string; type: string | null; value?: string; start: number; end: number };
+type Binding = { name: string; type: string | null; valueStart?: number; valueEnd?: number; start: number; end: number };
 
 const TYPE = String.raw`[A-Za-z_][\w.]*(?:\s*<[^;{}()=]+>)?(?:\[\])?\??`;
 const MODIFIERS = String.raw`(?:(?:public|protected|private|internal|static|virtual|override|sealed|abstract|async|partial|new|extern|unsafe|readonly)\s+)*`;
 const NON_METHODS = new Set(["if", "while", "for", "foreach", "switch", "catch", "using", "lock", "nameof", "typeof", "sizeof", "new", "async", "await", "return", "delegate"]);
 const NAMESPACE_RE = /\bnamespace\s+([A-Za-z_][A-Za-z0-9_.]*)\s*[;{]/g;
 const USING_RE = /\busing\s+(?:static\s+)?(?:[A-Za-z_][A-Za-z0-9_]*\s*=\s*)?([A-Za-z_][A-Za-z0-9_.]*)\s*;/g;
-const CLASS_RE = /\b(?:class|struct|record|interface)\s+([A-Za-z_][A-Za-z0-9_]*)\b/g;
+const CLASS_RE = /\b(record(?:\s+(?:class|struct))?|class|struct|interface)\s+([A-Za-z_]\w*)\b/g;
+const TYPE_NAME = /^(?:global::)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$/;
 
 /** Match a balanced delimiter in already masked source. */
 function matching(text: string, openIdx: number, open = "{", close = "}"): number {
@@ -206,7 +212,11 @@ function extractClasses(masked: string): ClassHit[] {
     const semicolon = masked.indexOf(";", m.index + m[0].length);
     if (semicolon >= 0 && semicolon < bodyStart) continue;
     const bodyEnd = matching(masked, bodyStart);
-    if (bodyEnd >= 0) hits.push({ name: m[1], line: lineAt(masked, m.index), bodyStart, bodyEnd });
+    if (bodyEnd < 0) continue;
+    const header = masked.slice(m.index + m[0].length, bodyStart).trim();
+    const reference = header.match(/^:\s*((?:global::)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*(?=,|$)/)?.[1];
+    hits.push({ name: m[2], kind: m[1].replace(/\s+/g, " "), generic: header.startsWith("<"),
+      base: reference ?? (header ? "" : null), line: lineAt(masked, m.index), bodyStart, bodyEnd });
   }
   return hits;
 }
@@ -215,13 +225,13 @@ function extractClasses(masked: string): ClassHit[] {
 function extractMethods(masked: string, classes: ClassHit[]): MethodHit[] {
   const methods: MethodHit[] = [];
   const depth = depths(masked);
-  const re = new RegExp(String.raw`\b${MODIFIERS}(${TYPE})\s+([A-Za-z_]\w*)\s*(?:<[^;{}()]+>)?\s*\(`, "g");
+  const re = new RegExp(String.raw`\b(${MODIFIERS})(${TYPE})\s+([A-Za-z_]\w*)\s*(<[^;{}()]+>)?\s*\(`, "g");
   for (const m of masked.matchAll(re)) {
     const owner = classes.filter(c => m.index > c.bodyStart && m.index < c.bodyEnd)
       .sort((a, b) => b.bodyStart - a.bodyStart)[0];
     if (!owner || depth[m.index] !== depth[owner.bodyStart] + 1) continue;
-    const name = m[2];
-    if (name === owner.name || NON_METHODS.has(name) || NON_METHODS.has(m[1])) continue;
+    const name = m[3];
+    if (name === owner.name || NON_METHODS.has(name) || NON_METHODS.has(m[2])) continue;
     const paramStart = m.index + m[0].lastIndexOf("(");
     const paramEnd = matching(masked, paramStart, "(", ")");
     if (paramEnd < 0) continue;
@@ -235,10 +245,157 @@ function extractMethods(masked: string, classes: ClassHit[]): MethodHit[] {
     } else if (masked[start] === ";") end = start;
     if (end < 0 || end > owner.bodyEnd) continue;
     methods.push({ name, line: lineAt(masked, m.index), owner,
-      returnType: m[1].replace(/\s+/g, ""), parameters: masked.slice(paramStart + 1, paramEnd),
+      modifiers: m[1].trim().split(/\s+/), generic: Boolean(m[4]),
+      returnType: m[2].replace(/\s+/g, ""), parameters: masked.slice(paramStart + 1, paramEnd),
       bodyStart: start, bodyEnd: end });
   }
   return methods;
+}
+
+type Target = { source: Source; method: MethodHit };
+type Owner = { source: Source; owner: ClassHit };
+type CallResolution = { targets: Target[]; certain: boolean };
+
+/** Index declarations by qualified name and follow only unique local class identities. */
+function indexHierarchy(sources: Source[]) {
+  const types = new Map<string, Owner[]>();
+  const methods = new Map<ClassHit, Map<string, Target[]>>();
+  const blockers = new Map<ClassHit, Map<string, boolean>>();
+  const contexts = new Map<Source, { imports: string[]; unsupported: boolean; aliases: boolean }>();
+  const topLevel = new Set<ClassHit>();
+  const add = <K, V>(index: Map<K, V[]>, key: K, value: V) => {
+    const entries = index.get(key) ?? [];
+    entries.push(value);
+    index.set(key, entries);
+  };
+  for (const source of sources) {
+    const unsupported = [...source.text.matchAll(new RegExp(NAMESPACE_RE.source, "g"))].length > 1 ||
+      /^\s*#(?:if|elif|else)\b/m.test(source.text);
+    contexts.set(source, {
+      imports: [...source.text.matchAll(/\busing\s+([\w.]+)\s*;/g)].map(match => match[1]),
+      unsupported,
+      aliases: /\busing\s+(?:static\s+|\w+\s*=)/.test(source.text),
+    });
+    for (const owner of source.classes) {
+      if (source.classes.some(other => other.bodyStart < owner.bodyStart && owner.bodyEnd < other.bodyEnd)) continue;
+      topLevel.add(owner);
+      if (!owner.generic) add(types, qualifiedName(source, owner), { source, owner });
+      const body = source.text.slice(owner.bodyStart + 1, owner.bodyEnd);
+      const depth = depths(body);
+      const names = new Map<string, boolean>();
+      const declarations = new RegExp(String.raw`\b(${MODIFIERS})${TYPE}\s+([A-Za-z_]\w*)\s*(?=\{|;|=>|=)|\b(${MODIFIERS})${TYPE}\s+([A-Za-z_]\w*)\s*<[^;{}()]+>\s*\([^;{}]*\)\s+where\b`, "g");
+      for (const match of body.matchAll(declarations)) {
+        if (depth[match.index] !== 0) continue;
+        if (!/\b(?:public|protected|internal)\b/.test(match[1] ?? match[3])) continue;
+        names.set(match[2] ?? match[4], Boolean(match[2]) || names.get(match[4]) === true);
+      }
+      blockers.set(owner, names);
+    }
+    for (const method of source.methods) {
+      const members = methods.get(method.owner) ?? new Map<string, Target[]>();
+      add(members, method.name, { source, method });
+      methods.set(method.owner, members);
+    }
+  }
+  const lookup = ({ source, owner }: Owner, reference: string): Owner | undefined => {
+    const context = contexts.get(source)!;
+    if (context.unsupported || !topLevel.has(owner)) return undefined;
+    if (!TYPE_NAME.test(reference)) return undefined;
+    const absolute = reference.startsWith("global::");
+    const name = reference.replace(/^global::/, "");
+    const namespaces = source.namespace?.split(".") ?? [];
+    if (!absolute && context.aliases) return undefined;
+    const scopes = absolute ? [[name]] : [
+      ...namespaces.map((_, i) => [`${namespaces.slice(0, namespaces.length - i).join(".")}.${name}`]),
+      [name, ...context.imports.map(namespace => `${namespace}.${name}`)],
+    ];
+    for (const scope of scopes) {
+      const hits = [...new Set(scope)].flatMap(key => types.get(key) ?? []);
+      if (!hits.length) continue;
+      if (hits.length !== 1) return undefined;
+      const hit = hits[0];
+      if (contexts.get(hit.source)!.unsupported) return undefined;
+      return hit;
+    }
+    return undefined;
+  };
+  const baseOf = (declaration: Owner): Owner | null | undefined => {
+    if (declaration.owner.base === null) return null;
+    const hit = lookup(declaration, declaration.owner.base);
+    if (hit?.owner.kind === "interface") return null;
+    return hit && ["class", "record", "record class"].includes(hit.owner.kind) ? hit : undefined;
+  };
+  return { baseOf, lookup, methods, blockers };
+}
+
+/** Qualified name of a supported top-level declaration. */
+function qualifiedName(source: Source, owner: ClassHit): string {
+  return source.namespace ? `${source.namespace}.${owner.name}` : owner.name;
+}
+
+const PRIMITIVES = new Map([
+  ["bool", "Boolean"], ["string", "String"], ["char", "Char"], ["int", "Int32"],
+  ["long", "Int64"], ["short", "Int16"], ["byte", "Byte"], ["double", "Double"],
+  ["float", "Single"], ["decimal", "Decimal"], ["uint", "UInt32"], ["ulong", "UInt64"],
+  ["sbyte", "SByte"], ["ushort", "UInt16"], ["object", "Object"],
+]);
+
+/** Classify supported positional calls and keep unfamiliar conversions uncertain. */
+function applicability(method: MethodHit, args: (string | null)[] | null): "exact" | "possible" | "no" {
+  if (method.generic || args === null) return "possible";
+  const parameters = method.parameters.trim() ? method.parameters.split(",") : [];
+  const simple = parameters.map(parameter => parameter.trim().match(/^([\w.]+)\s+\w+$/)?.[1]);
+  if (simple.some(type => !type || !TYPE_NAME.test(type))) return "possible";
+  if (args.length !== simple.length) return "no";
+  let exact = true;
+  for (const [index, arg] of args.entries()) {
+    const from = arg ? PRIMITIVES.get(arg) : undefined;
+    const to = PRIMITIVES.get(simple[index]!);
+    if (from && from === to) continue;
+    if (from && to && to !== "Object" && (["String", "Boolean"].includes(from) || ["String", "Boolean"].includes(to))) return "no";
+    exact = false;
+  }
+  return exact ? "exact" : "possible";
+}
+
+/** Select within the nearest applicable declaration level, preserving uncertainty across levels. */
+function resolveBaseCall(
+  hierarchy: ReturnType<typeof indexHierarchy>, caller: Owner, name: string, args: (string | null)[] | null,
+): CallResolution {
+  const seen = new Set([caller.owner]);
+  const levels: { exact: Target[]; possible: Target[]; blocked: boolean }[] = [];
+  let next = hierarchy.baseOf(caller);
+  while (next && !seen.has(next.owner)) {
+    const exact: Target[] = [];
+    const possible: Target[] = [];
+    seen.add(next.owner);
+    for (const target of hierarchy.methods.get(next.owner)?.get(name) ?? []) {
+      const modifiers = target.method.modifiers;
+      const visible = modifiers.some(modifier => ["public", "protected", "internal"].includes(modifier));
+      if (!visible || modifiers.includes("static")) continue;
+      const applicabilityResult = applicability(target.method, args);
+      if (applicabilityResult === "no") continue;
+      const publicOrProtected = modifiers.includes("public") || modifiers.includes("protected");
+      const uncertainAccess = (!publicOrProtected || modifiers.includes("private")) && target.source !== caller.source;
+      const bucket = applicabilityResult === "exact" && !uncertainAccess && !modifiers.includes("abstract") ? exact : possible;
+      bucket.push(target);
+    }
+    const blocker = hierarchy.blockers.get(next.owner)?.get(name);
+    levels.push({ exact, possible, blocked: blocker !== undefined });
+    if (blocker === true) break;
+    next = hierarchy.baseOf(next);
+  }
+  const targets: Target[] = [];
+  let blocked = false;
+  for (const level of levels) {
+    blocked ||= level.blocked;
+    if (next === null && !blocked && targets.length === 0 && level.exact.length === 1 && level.possible.length === 0) {
+      return { targets: level.exact, certain: true };
+    }
+    targets.push(...level.exact, ...level.possible);
+    if (level.exact.length) break;
+  }
+  return { targets, certain: false };
 }
 
 /** Typed parameters; values remain internal and never enter GraphDocument. */
@@ -302,7 +459,7 @@ function nestedBindings(body: string, bodyStart: number): Binding[] {
  */
 export class DotnetAstExtractor implements Extractor {
   readonly id = "dotnet-ast";
-  readonly version = "0.1.1";
+  readonly version = "0.1.2";
 
   constructor(private readonly options: DotnetAstExtractorOptions) {}
 
@@ -313,9 +470,10 @@ export class DotnetAstExtractor implements Extractor {
   async extract(input: { repoKey: string; rootLabel: string }): Promise<GraphDocument> {
     const root = resolve(this.options.boundRoot);
     const sources: Source[] = listCsFiles(root).sort().map(abs => {
-      const text = maskLiterals(readFileSync(abs, "utf8"));
+      const raw = readFileSync(abs, "utf8");
+      const text = maskLiterals(raw);
       const classes = extractClasses(text);
-      return { path: rel(root, abs), text, classes, methods: extractMethods(text, classes),
+      return { path: rel(root, abs), text, raw, classes, methods: extractMethods(text, classes),
         namespace: extractNamespace(text), usings: extractUsings(text) };
     });
     const nodeMap = new Map<string, GraphNode>();
@@ -350,7 +508,7 @@ export class DotnetAstExtractor implements Extractor {
           evidence: { file: source.path, line: using ? lineAt(source.text, using.index) : 1 } });
       }
     }
-    type Target = { source: Source; method: MethodHit };
+    const hierarchy = indexHierarchy(sources);
     // Multiple declarations can share a v1 ID (overloads / classes in one file).
     // Never use that lossy ID as proof of a unique declaration.
     const idCounts = new Map<string, number>();
@@ -392,9 +550,9 @@ export class DotnetAstExtractor implements Extractor {
             end = caller.bodyStart + (body[statement] === "{" ? matching(body, statement) : expressionEnd(body, statement, body.length));
           }
           const valueStart = offset + m[0].length;
-          const valueEnd = text.indexOf(";", valueStart);
+          const valueEnd = m[3] === "=" ? text.indexOf(";", valueStart) : -1;
           bindings.push({ name: m[2], type: m[1] === "var" ? null : m[1],
-            value: m[3] === "=" && valueEnd >= 0 ? text.slice(valueStart, valueEnd) : undefined,
+            valueStart: valueEnd >= 0 ? valueStart : undefined, valueEnd,
             start: offset, end });
         }
         const bindingType = (name: string, offset: number, depth: number): string | null => {
@@ -408,10 +566,14 @@ export class DotnetAstExtractor implements Extractor {
           // A later assignment invalidates initializer-based inference.
           const since = text.slice(binding.start, offset);
           const reassignment = new RegExp(String.raw`\b${symbol}\s*=(?!=)`, "g");
-          if ([...since.matchAll(reassignment)].length > (binding.value ? 1 : 0)) return null;
-          return binding.value ? expressionType(binding.value.trim(), binding.start, depth + 1) : null;
+          if ([...since.matchAll(reassignment)].length > (binding.valueStart === undefined ? 0 : 1)) return null;
+          if (binding.valueStart === undefined) return null;
+          return expressionType(text.slice(binding.valueStart, binding.valueEnd),
+            source.raw.slice(binding.valueStart, binding.valueEnd), binding.start, depth + 1);
         };
-        const resolveCall = (receiver: string | undefined, name: string, offset: number, depth = 0): { targets: Target[]; certain: boolean } => {
+        const resolveCall = (receiver: string | undefined, name: string, offset: number, depth = 0,
+          args: (string | null)[] | null = null): CallResolution => {
+          if (receiver === "base") return resolveBaseCall(hierarchy, { source, owner: caller.owner }, name, args);
           const all = candidates(name);
           if (!receiver || receiver === "this") {
             const local = source.methods.filter(m => m.owner === caller.owner && m.name === name)
@@ -419,14 +581,15 @@ export class DotnetAstExtractor implements Extractor {
             const shadowed = !receiver && bindings.some(b => b.name === name && b.start < offset && offset <= b.end);
             return { targets: shadowed ? all : local, certain: !shadowed && local.length === 1 };
           }
-          if (receiver === "base") return { targets: all, certain: false };
           const declared = bindingType(receiver, offset, depth + 1);
           const rootName = receiver.split(".")[0];
           const rootBinding = bindings.some(b => b.name === rootName && b.start < offset && offset <= b.end);
           if (declared === null && receiver.includes(".") && rootBinding) return { targets: all, certain: false };
           const type = (declared ?? receiver).replace(/^global::/, "").replace(/\?$/, "");
-          const owners = accessible.flatMap(s => s.classes.filter(c =>
-            type.includes(".") ? `${s.namespace ? s.namespace + "." : ""}${c.name}` === type : c.name === type
+          const absolute = declared?.startsWith("global::") ?? false;
+          const verified = absolute ? hierarchy.lookup({ source, owner: caller.owner }, declared!) : undefined;
+          const owners = absolute ? (verified ? [verified] : []) : accessible.flatMap(s => s.classes.filter(c =>
+            type.includes(".") ? qualifiedName(s, c) === type : c.name === type
           ).map(owner => ({ source: s, owner })));
           const targets = owners.flatMap(o => o.source.methods.filter(m => m.owner === o.owner && m.name === name)
             .map(method => ({ source: o.source, method })));
@@ -436,36 +599,64 @@ export class DotnetAstExtractor implements Extractor {
           return { targets: owners.length ? targets : all,
             certain: (declared !== null || staticReceiver) && owners.length === 1 && targets.length === 1 };
         };
-        const expressionType = (expression: string, offset: number, depth: number): string | null => {
+        const argumentTypes = (masked: string, raw: string, offset: number, depth: number): (string | null)[] | null => {
+          if (/[()[\]{}<>:]/.test(masked)) return null;
+          if (!raw.trim()) return [];
+          let start = 0;
+          return masked.split(",").map(part => {
+            const value = part.trim();
+            const literal = raw.slice(start, start + part.length).trim();
+            start += part.length + 1;
+            if (/^(?:true|false)$/.test(value)) return "bool";
+            if (/^\d{1,9}$/.test(value)) return "int";
+            if (/^\d{1,18}[lL]$/.test(value)) return "long";
+            if (!value && /^(?:"(?:[^"\\\r\n]|\\.)*"|@"(?:[^"]|"")*")$/.test(literal)) return "string";
+            if (/^(?:this\.)?[A-Za-z_]\w*$/.test(value)) return bindingType(value, offset, depth + 1);
+            return null;
+          });
+        };
+        const expressionType = (expression: string, raw: string, offset: number, depth: number): string | null => {
           if (depth > 6) return null;
-          const awaited = /^await\s+/.test(expression);
-          const value = expression.replace(/^await\s+/, "").trim();
+          const prefix = expression.match(/^\s*(?:await\s+)?/)![0];
+          const awaited = prefix.includes("await");
+          const value = expression.slice(prefix.length).trimEnd();
           const created = value.match(new RegExp(String.raw`^new\s+(${TYPE})\s*\(`));
           if (created) return created[1];
           const service = value.match(/(?:^|\.)GetRequiredService\s*<\s*([A-Za-z_][\w.]*)\s*>\s*\(\s*\)$/);
           if (service) return service[1];
-          const call = value.match(/^(?:([A-Za-z_][\w.]*)\s*\.)?([A-Za-z_]\w*)\s*\([^;]*\)$/);
+          const call = value.match(/^(?:([A-Za-z_][\w.]*)\s*\.)?([A-Za-z_]\w*)\s*\(([^;]*)\)$/);
           if (!call) return null;
-          const resolved = resolveCall(call[1], call[2], offset, depth + 1);
+          const args = call[1] === "base"
+            ? argumentTypes(call[3], raw.slice(prefix.length + value.indexOf("(") + 1, prefix.length + value.length - 1), offset, depth)
+            : null;
+          const resolved = resolveCall(call[1], call[2], offset, depth + 1, args);
           if (!resolved.certain || resolved.targets.length !== 1) return null;
           const target = resolved.targets[0];
-          if (idCounts.get(methodId(target.source, target.method)) !== 1) return null;
-          const result = target.method.returnType;
-          return awaited ? result.match(/^(?:System\.Threading\.Tasks\.)?(?:Task|ValueTask)<(.+)>$/)?.[1] ?? null : result;
+          if (idCounts.get(methodId(target.source, target.method)) !== 1 ||
+              idCounts.get(methodId(source, caller)) !== 1) return null;
+          const declared = target.method.returnType;
+          const result = awaited ? declared.match(/^(?:System\.Threading\.Tasks\.)?(?:Task|ValueTask)<(.+)>$/)?.[1] : declared;
+          if (!result || call[1] !== "base") return result ?? null;
+          const returned = hierarchy.lookup({ source: target.source, owner: target.method.owner }, result);
+          return returned ? `global::${qualifiedName(returned.source, returned.owner)}` : null;
         };
         const callRe = /(?:(\b(?:this\.)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*(?:\?\.|\.)\s*)?\b([A-Za-z_]\w*)\s*(?:<[^;{}()]+>)?\s*\(/g;
         for (const call of body.matchAll(callRe)) {
           const name = call[2];
           if (NON_METHODS.has(name)) continue;
+          if (call[1] === "base" && call[0].includes("?.")) continue;
           const offset = caller.bodyStart + call.index;
           // Do not treat a local-function declaration or constructor as an invocation.
           const prefix = body.slice(Math.max(0, call.index - 40), call.index);
           if (/\bnew\s*$/.test(prefix) || /(?:\.|::)\s*$/.test(prefix)) continue;
-          const close = matching(text, offset + call[0].lastIndexOf("("), "(", ")");
+          const open = offset + call[0].lastIndexOf("(");
+          const close = matching(text, open, "(", ")");
           if (close < 0) continue;
           const after = text.slice(close + 1).trimStart();
           if (!call[1] && (after.startsWith("{") || after.startsWith("=>"))) continue;
-          const resolved = resolveCall(call[1], name, offset);
+          const args = call[1] === "base" && !/[<?]/.test(call[0])
+            ? argumentTypes(text.slice(open + 1, close), source.raw.slice(open + 1, close), offset, 0) : null;
+          const resolved = resolveCall(call[1], name, offset, 0, args);
           for (const target of resolved.targets) {
             const unique = idCounts.get(methodId(target.source, target.method)) === 1 &&
               idCounts.get(methodId(source, caller)) === 1;
