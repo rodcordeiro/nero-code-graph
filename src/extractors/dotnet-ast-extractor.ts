@@ -7,6 +7,7 @@ import {
   type GraphDocument,
   type GraphEdge,
   type GraphNode,
+  type UnresolvedCallReason,
 } from "../contracts/types.js";
 import type { Extractor } from "../codegraph/ports.js";
 
@@ -475,7 +476,14 @@ function extractMethods(masked: string, classes: ClassHit[]): MethodHit[] {
 
 type Target = { source: Source; method: MethodHit };
 type Owner = { source: Source; owner: ClassHit };
-type CallResolution = { targets: Target[]; certain: boolean };
+/**
+ * `unresolved` marks a receiver whose type is not a local type: `targets` are then name-only
+ * homonyms (subject to the applicability filter) and `reason` says why none may be local.
+ */
+type CallResolution = {
+  targets: Target[]; certain: boolean;
+  unresolved?: { reason: "untypedReceiver" | "externalType" | "noLocalCandidate" };
+};
 
 /** Index declarations by qualified name and follow only unique local class identities. */
 function indexHierarchy(sources: Source[]) {
@@ -712,6 +720,7 @@ const PRIMITIVES = new Map([
 
 /** Classify supported positional calls and keep unfamiliar conversions uncertain. */
 function applicability(method: MethodHit, args: (string | null)[] | null): "exact" | "possible" | "no" {
+  if (args !== null && !arityFits(method, args.length, false)) return "no";
   if (method.generic || args === null) return "possible";
   const parameters = method.parameters.trim() ? method.parameters.split(",") : [];
   const simple = parameters.map(parameter => parameter.trim().match(/^([\w.]+)\s+\w+$/)?.[1]);
@@ -726,6 +735,20 @@ function applicability(method: MethodHit, args: (string | null)[] | null): "exac
     exact = false;
   }
   return exact ? "exact" : "possible";
+}
+
+/**
+ * Whether `count` positional arguments fit the declared parameters (spec 002, stories 42/44):
+ * optional parameters (`= value`) and a trailing `params` array widen the accepted range.
+ * With `viaReceiver`, an extension method's `this` parameter is supplied by the receiver.
+ */
+function arityFits(method: MethodHit, count: number, viaReceiver: boolean): boolean {
+  let parameters = splitTopLevel(method.parameters).map(parameter => parameter.replace(/^(?:\[[^\]]*\]\s*)+/, ""));
+  if (viaReceiver && /^this\s/.test(parameters[0] ?? "")) parameters = parameters.slice(1);
+  const variadic = /^params\s/.test(parameters.at(-1) ?? "");
+  const fixed = variadic ? parameters.slice(0, -1) : parameters;
+  const required = fixed.filter(parameter => !parameter.includes("=")).length;
+  return count >= required && (variadic || count <= fixed.length);
 }
 
 /** Select within the nearest applicable declaration level, preserving uncertainty across levels. */
@@ -881,6 +904,9 @@ export class DotnetAstExtractor implements Extractor {
     const hierarchy = indexHierarchy(sources);
     const unresolvedBases = emitTypeRelations(sources, hierarchy, classId, methodId, addEdge);
     const requestHandlers = indexRequestHandlers(sources, hierarchy);
+    // Call sites that emit no `calls` edge, by reason (spec 002, story 48).
+    const unresolvedCalls: Record<UnresolvedCallReason, number> =
+      { untypedReceiver: 0, externalType: 0, noLocalCandidate: 0, discardedIncompatible: 0 };
     // Multiple declarations can share a v1 ID (overloads / classes in one file).
     // Never use that lossy ID as proof of a unique declaration.
     const idCounts = new Map<string, number>();
@@ -945,18 +971,27 @@ export class DotnetAstExtractor implements Extractor {
         };
         const resolveCall = (receiver: string | undefined, name: string, offset: number, depth = 0,
           args: (string | null)[] | null = null): CallResolution => {
-          if (receiver === "base") return resolveBaseCall(hierarchy, { source, owner: caller.owner }, name, args);
+          if (receiver === "base") {
+            const resolved = resolveBaseCall(hierarchy, { source, owner: caller.owner }, name, args);
+            if (!resolved.targets.length && !hierarchy.baseOf({ source, owner: caller.owner })) {
+              resolved.unresolved = { reason: "externalType" };
+            }
+            return resolved;
+          }
           const all = candidates(name);
           if (!receiver || receiver === "this") {
             const local = source.methods.filter(m => m.owner === caller.owner && m.name === name)
               .map(method => ({ source, method }));
             const shadowed = !receiver && bindings.some(b => b.name === name && b.start < offset && offset <= b.end);
-            return { targets: shadowed ? all : local, certain: !shadowed && local.length === 1 };
+            if (shadowed) return { targets: all, certain: false, unresolved: { reason: "noLocalCandidate" } };
+            return { targets: local, certain: local.length === 1 };
           }
           const declared = bindingType(receiver, offset, depth + 1);
           const rootName = receiver.split(".")[0];
           const rootBinding = bindings.some(b => b.name === rootName && b.start < offset && offset <= b.end);
-          if (declared === null && receiver.includes(".") && rootBinding) return { targets: all, certain: false };
+          if (declared === null && receiver.includes(".") && rootBinding) {
+            return { targets: all, certain: false, unresolved: { reason: "untypedReceiver" } };
+          }
           const type = (declared ?? receiver).replace(/^global::/, "").replace(/\?$/, "");
           const absolute = declared?.startsWith("global::") ?? false;
           const verified = absolute ? hierarchy.lookup({ source, owner: caller.owner }, declared!) : undefined;
@@ -968,7 +1003,12 @@ export class DotnetAstExtractor implements Extractor {
           // An unknown receiver is not a static type merely because its name matches a class.
           const staticReceiver = declared === null && /^[A-Z]/.test(receiver) &&
             !rootBinding;
-          return { targets: owners.length ? targets : all,
+          if (!owners.length) {
+            // Declared (or capitalized, unbound: static) type outside the checkout vs. unknown receiver.
+            const external = declared !== null || (!rootBinding && /^[A-Z]/.test(receiver));
+            return { targets: all, certain: false, unresolved: { reason: external ? "externalType" : "untypedReceiver" } };
+          }
+          return { targets,
             certain: (declared !== null || staticReceiver) && owners.length === 1 && targets.length === 1 };
         };
         /**
@@ -985,7 +1025,8 @@ export class DotnetAstExtractor implements Extractor {
           ).map(owner => ({ source: s, owner })));
           const targets = owners.filter(o => o.owner.kind !== "interface").flatMap(o =>
             o.source.methods.filter(m => m.owner === o.owner && m.name === name).map(method => ({ source: o.source, method })));
-          return { targets, certain: Boolean(verified) && targets.length === 1 };
+          return { targets, certain: Boolean(verified) && targets.length === 1,
+            unresolved: owners.length ? undefined : { reason: "externalType" } };
         };
         const argumentTypes = (masked: string, raw: string, offset: number, depth: number): (string | null)[] | null => {
           if (/[()[\]{}<>:]/.test(masked)) return null;
@@ -1073,9 +1114,16 @@ export class DotnetAstExtractor implements Extractor {
           let created: { type: string; start: number } | null = null;
           if (/(?:\.|::)\s*$/.test(prefix)) {
             const dot = lastNonSpace(text, offset - 1);
-            if (call[1] || text[dot] !== "." || text[dot - 1] === "?" || text[dot - 1] === ":") continue;
+            // Member of another expression (call result, `?.` chain): the extractor has no receiver type.
+            if (call[1] || text[dot] !== "." || text[dot - 1] === "?" || text[dot - 1] === ":") {
+              if (text[dot - 1] !== ":") unresolvedCalls.untypedReceiver++;
+              continue;
+            }
             created = createdTypeBefore(text, lastNonSpace(text, dot - 1));
-            if (!created || created.start < caller.bodyStart) continue;
+            if (!created || created.start < caller.bodyStart) {
+              unresolvedCalls.untypedReceiver++;
+              continue;
+            }
           }
           const open = offset + call[0].lastIndexOf("(");
           const close = matching(text, open, "(", ")");
@@ -1085,6 +1133,23 @@ export class DotnetAstExtractor implements Extractor {
           const args = call[1] === "base" && !/[<?]/.test(call[0])
             ? argumentTypes(text.slice(open + 1, close), source.raw.slice(open + 1, close), offset, 0) : null;
           const resolved = created ? resolveCreated(created.type, name) : resolveCall(call[1], name, offset, 0, args);
+          const homonyms = resolved.targets.length;
+          if (resolved.unresolved) {
+            // Spec 002 (stories 42-44): name-only homonyms must fit the call's arity and generic arguments.
+            const count = argumentRanges(text, open, close).length;
+            const explicitGenerics = /<[^;{}()]+>\s*\($/.test(call[0]);
+            const types = argumentTypes(text.slice(open + 1, close), source.raw.slice(open + 1, close), offset, 0);
+            resolved.targets = resolved.targets.filter(target => {
+              if (!arityFits(target.method, count, Boolean(call[1]))) return false;
+              if (explicitGenerics && !target.method.generic) return false;
+              // Same classification as `base.M(...)`; an extension's `this` parameter shifts positions.
+              const extension = Boolean(call[1]) && /^this\s/.test(splitTopLevel(target.method.parameters)[0] ?? "");
+              return extension || applicability(target.method, types) !== "no";
+            });
+          }
+          if (!resolved.targets.length) {
+            unresolvedCalls[homonyms ? "discardedIncompatible" : resolved.unresolved?.reason ?? "noLocalCandidate"]++;
+          }
           for (const target of resolved.targets) {
             const unique = idCounts.get(methodId(target.source, target.method)) === 1 &&
               idCounts.get(methodId(source, caller)) === 1;
@@ -1100,6 +1165,6 @@ export class DotnetAstExtractor implements Extractor {
     return { schemaVersion: GRAPH_SCHEMA_VERSION, target: { repoKey: input.repoKey, rootLabel: input.rootLabel },
       builtAt: new Date().toISOString(), sourceFingerprint: fingerprintDotnetSources(root),
       extractorId: this.id, extractorVersion: this.version, nodes, edges,
-      stats: { nodeCount: nodes.length, edgeCount: edges.length, unresolvedBases } };
+      stats: { nodeCount: nodes.length, edgeCount: edges.length, unresolvedBases, unresolvedCalls } };
   }
 }
