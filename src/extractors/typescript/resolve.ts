@@ -16,7 +16,10 @@ export type MethodResolution = {
  * aliases. Several declarations (union, intersection, merged interfaces) give several ids.
  */
 export function resolveMethod(name: ts.Node, checker: ts.TypeChecker, draft: GraphDraft): MethodResolution {
-  let symbol = checker.getSymbolAtLocation(name);
+  // In `{ m }` the name declares a property and references a value: only the value is a target.
+  let symbol = ts.isShorthandPropertyAssignment(name.parent)
+    ? checker.getShorthandAssignmentValueSymbol(name.parent)
+    : checker.getSymbolAtLocation(name);
   if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
   if (!symbol || checker.isUnknownSymbol(symbol)) return { resolved: false, ids: [], single: false };
   const targets = new Set((symbol.declarations ?? []).map((declaration) => draft.methodIdOf(declaration)));
