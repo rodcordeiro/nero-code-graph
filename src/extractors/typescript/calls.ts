@@ -41,9 +41,9 @@ function calledName(call: ts.CallExpression): ts.MemberName | undefined {
 
 /**
  * Methods an unresolved `x.m()` could reach: homonyms in the imported files. A bare `m()` or a
- * `#private` name cannot reach a member of another file.
+ * `#private` name cannot reach a member of another file, and `x.m()` cannot reach a free function.
  */
 function candidates(name: ts.MemberName, draft: GraphDraft, imported: ReadonlySet<string>): string[] {
   if (!ts.isIdentifier(name) || !ts.isPropertyAccessExpression(name.parent)) return [];
-  return [...imported].flatMap((abs) => draft.methodNamed(abs, name.text) ?? []);
+  return [...imported].flatMap((abs) => draft.memberNamed(abs, name.text) ?? []);
 }

@@ -26,12 +26,13 @@ export function resolveMethod(name: ts.Node, checker: ts.TypeChecker, draft: Gra
 
 /**
  * `method` node that owns the code inside `node`, given the owner of the code around it. A method
- * node owns its body; constructors, field initializers and `static` blocks have no owner; anything
- * else (lambdas, nested functions and classes, object literals) stays with the outer owner.
+ * node owns its body; constructors, other field initializers, `static` blocks and decorators (which
+ * run when the class is defined) have no owner; anything else (lambdas, nested functions and
+ * classes, object literals) stays with the outer owner.
  */
 export function callerWithin(node: ts.Node, outer: string | undefined, draft: GraphDraft): string | undefined {
   const own = draft.methodIdOf(node);
   if (own) return own;
-  return ts.isConstructorDeclaration(node) || ts.isPropertyDeclaration(node) || ts.isClassStaticBlockDeclaration(node)
-    ? undefined : outer;
+  return ts.isConstructorDeclaration(node) || ts.isPropertyDeclaration(node) || ts.isClassStaticBlockDeclaration(node) ||
+    ts.isDecorator(node) ? undefined : outer;
 }

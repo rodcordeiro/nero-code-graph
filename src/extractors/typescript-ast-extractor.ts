@@ -52,7 +52,7 @@ export class TypescriptAstExtractor implements Extractor {
     const importedBy = new Map<SourceUnit, ReadonlySet<string>>();
     for (const unit of units) {
       importedBy.set(unit, collectImports(unit, draft, root));
-      collectNodes(unit, draft);
+      collectNodes(unit, draft, checker);
     }
     for (const unit of units) collectCalls(unit, draft, checker, importedBy.get(unit)!);
 

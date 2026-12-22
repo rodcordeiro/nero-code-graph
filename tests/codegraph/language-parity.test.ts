@@ -180,7 +180,22 @@ const scenarios: Scenario[] = [
     },
     expected: { "Caller#Go": ["A#Run EXTRACTED", "Caller#Ping EXTRACTED"] },
   },
-  { name: "receiver typed by an interface points to the interface member", pending: 34 },
+  {
+    name: "receiver typed by an interface points to the interface member",
+    sources: {
+      csharp: {
+        IPort: "namespace Ported; public interface IPort { void Run(); }",
+        Impl: "namespace Ported; public class Impl : IPort { public void Run() {} }",
+        Caller: "namespace Ported; public class Caller { private readonly IPort port; public Caller(IPort port) { this.port = port; } public void Go() { port.Run(); } }",
+      },
+      typescript: {
+        IPort: "export interface IPort { Run(): void }",
+        Impl: "import { IPort } from './IPort.js'; export class Impl implements IPort { Run() {} }",
+        Caller: "import { IPort } from './IPort.js'; import { Impl } from './Impl.js'; export class Caller { constructor(private port: IPort) {} Go() { this.port.Run(); } }",
+      },
+    },
+    expected: { "Caller#Go": ["IPort#Run EXTRACTED"] },
+  },
   { name: "base and interface lists become inherits and implements", pending: 36 },
   { name: "base call with an external base has no edge", pending: 36 },
   { name: "candidate with incompatible arity is discarded", pending: 37 },
