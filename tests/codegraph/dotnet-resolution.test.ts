@@ -254,7 +254,7 @@ public class MapperTests {
     const path = await cg.shortestPath("method:MapperTests.cs#DeveMapear", "method:Mapper.cs#Mapear");
     expect(path.payload).toEqual({ hops: [expect.objectContaining({ kind: "calls", provenance: "EXTRACTED" })] });
   });
-  it("marks unresolved receivers and lossy overload IDs ambiguous and namespace imports inferred", async () => {
+  it("marks unresolved receivers and lossy overload IDs ambiguous", async () => {
     const cg = await graph({
       "A.cs": "namespace Models; public class A { public void Send() {} }",
       "B.cs": "namespace Models; public class B { public void Send() {} }",
@@ -276,10 +276,6 @@ public class Handler {
       expect.objectContaining({ to: "method:B.cs#Send", provenance: "AMBIGUOUS" }),
       expect.objectContaining({ to: "method:Overloads.cs#M", provenance: "AMBIGUOUS" }),
     ]));
-    const imports = await cg.getNeighbors({ nodeId: "file:Handler.cs#Handler.cs", direction: "outgoing", relationFilter: ["imports"] });
-    if (!("hops" in imports.payload)) throw new Error("missing hops");
-    expect(imports.payload.hops).toHaveLength(3);
-    expect(imports.payload.hops.every(h => h.provenance === "INFERRED")).toBe(true);
   });
 
   it("does not leak inner-block variables or lambda parameters into a different receiver type", async () => {

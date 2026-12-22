@@ -13,6 +13,7 @@ import {
   type SampledCount,
   type MethodWithoutCallsReason,
   type UnresolvedCallReason,
+  type UnresolvedTypeUseReason,
 } from "../contracts/types.js";
 import type { Extractor } from "../codegraph/ports.js";
 import { maskLiterals } from "./dotnet/mask-literals.js";
@@ -72,6 +73,8 @@ function lineAt(text: string, offset: number): number {
 
 type ClassHit = {
   name: string; kind: string; generic: boolean; arity: number; base: string | null; line: number;
+  /** Offset of the declaration keyword. */
+  start: number;
   /** Every type reference of the base list (generic arguments kept, `where` dropped). */
   bases: string[];
   /** Attributes declared right before the type declaration. */
@@ -276,7 +279,7 @@ function extractClasses(masked: string, raw: string): ClassHit[] {
     const typeParameters = header.startsWith("<") ? header.slice(1, matching(header, 0, "<", ">")) : "";
     hits.push({ name: m[2], kind: m[1].replace(/\s+/g, " "), generic: header.startsWith("<"),
       arity: typeParameters ? genericArity(typeParameters) : 0, bases: baseList(header),
-      base: reference ?? (header ? "" : null), line: lineAt(masked, m.index),
+      base: reference ?? (header ? "" : null), line: lineAt(masked, m.index), start: m.index,
       attributes: attributesBefore(masked, raw, typeDeclarationStart(masked, m.index)), bodyStart, bodyEnd });
   }
   return hits;
@@ -412,6 +415,130 @@ function extractMethods(masked: string, raw: string, classes: ClassHit[]): Metho
   return methods;
 }
 
+/** C# keywords and contextual words that never name a referenced type. */
+const NOT_TYPES = new Set(("abstract as base bool break byte case catch char checked class const continue decimal default " +
+  "delegate do double else enum event explicit extern false finally fixed float for foreach goto if implicit in int " +
+  "interface internal is lock long namespace new null object operator out override params private protected public " +
+  "readonly ref return sbyte sealed short sizeof stackalloc static string struct switch this throw true try typeof uint " +
+  "ulong unchecked unsafe ushort using virtual void volatile while var dynamic async await yield record partial get set " +
+  "init add remove when where nameof not and or with global nint nuint let from select orderby group into join on " +
+  "equals by ascending descending required scoped").split(" "));
+/** Words that follow an expression, so `x is` / `x in` is never a declaration or a cast. */
+const AFTER_EXPRESSION = new Set(["is", "as", "in", "and", "or", "not", "when", "with", "switch", "where", "select",
+  "into", "on", "equals", "by", "ascending", "descending", "orderby", "group", "join", "let", "from"]);
+/** Keywords that may precede a cast: `return (T)x`. */
+const BEFORE_CAST = new Set(["return", "await", "throw", "in", "case", "yield"]);
+
+/** Closing `>` of a generic argument list opened at `open`; -1 when it is a comparison instead. */
+function genericClose(text: string, open: number): number {
+  let depth = 0;
+  for (let i = open; i < text.length && i < open + 500; i++) {
+    const c = text[i];
+    if (c === "<") depth++;
+    else if (c === ">" && --depth === 0) return i;
+    else if (";{}()=&|".includes(c)) return -1;
+  }
+  return -1;
+}
+
+/** Type reference starting at `start` (qualified name plus optional generic arguments), whitespace removed. */
+function readType(text: string, start: number): { type: string; end: number } | null {
+  const head = /(?:global::)?[A-Za-z_]\w*(?:\s*\.\s*[A-Za-z_]\w*)*/y;
+  head.lastIndex = start;
+  const m = head.exec(text);
+  if (!m) return null;
+  let end = start + m[0].length;
+  let next = end;
+  while (/\s/.test(text[next] ?? "")) next++;
+  if (text[next] === "<") {
+    const close = genericClose(text, next);
+    if (close > 0) end = close + 1;
+  }
+  return { type: text.slice(start, end).replace(/\s+/g, ""), end };
+}
+
+/**
+ * A type reference in a type-use position (spec 003, story 2). `chain` marks a dotted expression
+ * head (`T.Member`, `nameof(T.Member)`) whose longest resolving prefix is the type; `attribute`
+ * marks an attribute name (`[X]` resolves `XAttribute`, then `X`).
+ */
+type TypeUse = { reference: string; offset: number; chain?: boolean; attribute?: boolean };
+
+/**
+ * Syntactic type uses of a source, in offset order: declarations (parameter, return, property,
+ * field, variable), base lists, `new T`, static receivers, `typeof`, `nameof`, casts, `is`/`as` and
+ * attributes. Generic arguments stay inside `reference`. `using`/`namespace` directives are skipped.
+ */
+function collectTypeUses(source: Source): TypeUse[] {
+  const blank = (directive: string) => directive.replace(/[^\n]/g, " ");
+  const text = source.text.replace(new RegExp(USING_RE.source, "g"), blank).replace(/\bnamespace\s+[\w.]+/g, blank);
+  const uses = new Map<number, TypeUse>();
+  const add = (offset: number, flags: Omit<TypeUse, "reference" | "offset"> = {}) => {
+    if (uses.has(offset)) return;
+    const hit = readType(text, offset);
+    if (!hit || NOT_TYPES.has(hit.type.replace(/^global::/, "").split(/[.<]/)[0])) return;
+    uses.set(offset, { reference: hit.type, offset, ...flags });
+  };
+  const after = (re: RegExp, flags: Omit<TypeUse, "reference" | "offset"> = {}) => {
+    for (const m of text.matchAll(re)) add(m.index + m[0].length, flags);
+  };
+  // Attribute lists: `[` opening a line or right after `{`, `}`, `;` or another list.
+  for (const m of text.matchAll(/(?:^[ \t]*|[{};\]]\s*)\[/gm)) {
+    const open = m.index + m[0].length - 1;
+    const close = matching(text, open, "[", "]");
+    if (close < 0) continue;
+    let start = open + 1 + (text.slice(open + 1, close).match(/^\s*\w+\s*:(?!:)/)?.[0].length ?? 0);
+    let depth = 0;
+    for (let i = start; i <= close; i++) {
+      if ("<([".includes(text[i])) depth++;
+      else if (">)".includes(text[i])) depth--;
+      else if ((text[i] === "," && depth === 0) || i === close) {
+        let at = start;
+        while (at < i && /\s/.test(text[at])) at++;
+        if (at < i) add(at, { attribute: true });
+        start = i + 1;
+      }
+    }
+  }
+  after(/\bnew\s+/g);
+  after(/\b(?:is|as)\s+(?:not\s+)?/g);
+  after(/\btypeof\s*\(\s*/g);
+  after(/\bnameof\s*\(\s*/g, { chain: true });
+  for (const m of text.matchAll(/\(\s*/g)) {
+    const before = lastNonSpace(text, m.index - 1);
+    if (/[\w)\]]/.test(text[before] ?? "") &&
+      !BEFORE_CAST.has(text.slice(0, before + 1).match(/(\w+)$/)?.[1] ?? "")) continue;
+    const hit = readType(text, m.index + m[0].length);
+    if (!hit) continue;
+    const cast = /(?:\?|\[[\s,]*\])*\s*\)\s*(@?[A-Za-z_]\w*|\()/y;
+    cast.lastIndex = hit.end;
+    const tail = cast.exec(text);
+    if (tail && !AFTER_EXPRESSION.has(tail[1])) add(m.index + m[0].length);
+  }
+  // Declarations: `T name` followed by `;`, `=`, `,`, `)`, `(`, `{` or `<`.
+  for (const m of text.matchAll(/(?<![\w.]|::)[A-Za-z_]/g)) {
+    const hit = readType(text, m.index);
+    if (!hit) continue;
+    const declaration = /(?:\?|\[[\s,]*\])*\s+(@?[A-Za-z_]\w*)\s*[;=,)({<]/y;
+    declaration.lastIndex = hit.end;
+    const tail = declaration.exec(text);
+    if (tail && !AFTER_EXPRESSION.has(tail[1])) add(m.index);
+  }
+  for (const cls of source.classes) {
+    const header = text.slice(cls.start, cls.bodyStart);
+    let from = header.indexOf(":");
+    for (const base of cls.bases) {
+      const at = from < 0 ? -1 : header.indexOf(base.replace(/<.*$/, "").split(".")[0], from);
+      if (at < 0) break;
+      add(cls.start + at);
+      from = at + 1;
+    }
+  }
+  // Static receivers: an uppercase dotted head (`T.Member`) not reached by another position.
+  for (const m of text.matchAll(/(?<![\w.]|::)[A-Z]\w*\s*\./g)) add(m.index, { chain: true });
+  return [...uses.values()].sort((a, b) => a.offset - b.offset);
+}
+
 type Target = { source: Source; method: MethodHit };
 type Owner = { source: Source; owner: ClassHit };
 /**
@@ -464,17 +591,24 @@ function indexHierarchy(sources: Source[]) {
       methods.set(method.owner, members);
     }
   }
-  const lookup = ({ source, owner }: Owner, reference: string): Owner | undefined => {
+  /**
+   * Candidate local types of `reference` written in `source`: the hits of the first lexical scope
+   * (enclosing namespaces, then the file's usings and the global namespace) that has any, matched
+   * by generic arity. `blocked` when the file is outside the supported layout (several namespaces,
+   * conditional directives) or has an alias and the reference is not `global::`-qualified; a hit in
+   * an unsupported file also blocks.
+   */
+  const resolve = (source: Source, reference: string): { hits: Owner[]; blocked: boolean } => {
     const context = contexts.get(source)!;
-    if (context.unsupported || !topLevel.has(owner)) return undefined;
+    if (context.unsupported) return { hits: [], blocked: true };
     const generic = reference.match(/^([^<]+?)\s*<(.*)>$/);
     const bare = generic ? generic[1] : reference;
-    if (!TYPE_NAME.test(bare)) return undefined;
+    if (!TYPE_NAME.test(bare)) return { hits: [], blocked: false };
     const arity = generic ? genericArity(generic[2]) : 0;
     const absolute = bare.startsWith("global::");
     const name = typeKey(bare.replace(/^global::/, ""), arity);
     const namespaces = source.namespace?.split(".") ?? [];
-    if (!absolute && context.aliases) return undefined;
+    if (!absolute && context.aliases) return { hits: [], blocked: true };
     const scopes = absolute ? [[name]] : [
       ...namespaces.map((_, i) => [`${namespaces.slice(0, namespaces.length - i).join(".")}.${name}`]),
       [name, ...context.imports.map(namespace => `${namespace}.${name}`)],
@@ -482,12 +616,15 @@ function indexHierarchy(sources: Source[]) {
     for (const scope of scopes) {
       const hits = [...new Set(scope)].flatMap(key => types.get(key) ?? []);
       if (!hits.length) continue;
-      if (hits.length !== 1) return undefined;
-      const hit = hits[0];
-      if (contexts.get(hit.source)!.unsupported) return undefined;
-      return hit;
+      if (hits.some(hit => contexts.get(hit.source)!.unsupported)) return { hits: [], blocked: true };
+      return { hits, blocked: false };
     }
-    return undefined;
+    return { hits: [], blocked: false };
+  };
+  const lookup = ({ source, owner }: Owner, reference: string): Owner | undefined => {
+    if (!topLevel.has(owner)) return undefined;
+    const { hits } = resolve(source, reference);
+    return hits.length === 1 ? hits[0] : undefined;
   };
   const baseOf = (declaration: Owner): Owner | null | undefined => {
     if (declaration.owner.base === null) return null;
@@ -495,11 +632,74 @@ function indexHierarchy(sources: Source[]) {
     if (hit?.owner.kind === "interface") return null;
     return hit && ["class", "record", "record class"].includes(hit.owner.kind) ? hit : undefined;
   };
-  return { baseOf, lookup, methods, blockers };
+  return { baseOf, lookup, resolve, methods, blockers };
 }
 
 const CLASS_KINDS = new Set(["class"]);
 const RECORD_KINDS = new Set(["record", "record class"]);
+
+/**
+ * `imports` file → file by type use (spec 003): one edge per pair, evidence on the first use.
+ * `EXTRACTED` when a use resolves to a single local type, `AMBIGUOUS` (one per candidate file) when
+ * the first scope with hits has several; any `EXTRACTED` use of the pair wins. External types, uses
+ * of the own file and blocked files (alias, several namespaces, conditional directives) emit nothing.
+ * Generic arguments count as uses at the same offset.
+ * Returns the unresolved uses by reason (`stats.unresolvedTypeUses`).
+ */
+function emitTypeUseImports(
+  sources: Source[],
+  hierarchy: ReturnType<typeof indexHierarchy>,
+  fileId: (source: Source) => string,
+  addEdge: (edge: GraphEdge) => void,
+): Record<UnresolvedTypeUseReason, number> {
+  const unresolved: Record<UnresolvedTypeUseReason, number> = { externalType: 0, ambiguous: 0, blockedByAlias: 0 };
+  for (const source of sources) {
+    const pairs = new Map<Source, { offset: number; certain: boolean }>();
+    const link = (target: Source, offset: number, certain: boolean) => {
+      if (target === source) return;
+      const previous = pairs.get(target);
+      if (!previous || (certain && !previous.certain)) pairs.set(target, { offset, certain });
+    };
+    const use = (reference: string, offset: number, candidates: string[]) => {
+      let resolved = false;
+      for (const candidate of candidates) {
+        const { hits, blocked } = hierarchy.resolve(source, candidate);
+        if (blocked) {
+          unresolved.blockedByAlias++;
+          return;
+        }
+        if (!hits.length) continue;
+        if (hits.length > 1) unresolved.ambiguous++;
+        for (const hit of hits) link(hit.source, offset, hits.length === 1);
+        resolved = true;
+        break;
+      }
+      if (!resolved) unresolved.externalType++;
+      const generic = reference.match(/^[^<]+<(.*)>$/);
+      for (const argument of generic ? splitTopLevel(generic[1]) : []) {
+        const inner = argument.replace(/(?:\?|\[[\s,]*\])+$/, "");
+        if (TYPE_NAME.test(inner.replace(/<.*>$/, "")) && !NOT_TYPES.has(inner.replace(/^global::/, "").split(/[.<]/)[0])) {
+          use(inner, offset, [inner]);
+        }
+      }
+    };
+    for (const { reference, offset, chain, attribute } of collectTypeUses(source)) {
+      const candidates = [reference];
+      if (chain) {
+        const segments = reference.split(".");
+        for (let i = segments.length - 1; i > 0; i--) candidates.push(segments.slice(0, i).join("."));
+      } else if (attribute && !/Attribute(?:<|$)/.test(reference)) {
+        candidates.unshift(reference.replace(/^([^<]+)/, "$1Attribute"));
+      }
+      use(reference, offset, candidates);
+    }
+    for (const [target, { offset, certain }] of pairs) {
+      addEdge({ from: fileId(source), to: fileId(target), kind: "imports", provenance: certain ? "EXTRACTED" : "AMBIGUOUS",
+        evidence: { file: source.path, line: lineAt(source.text, offset) } });
+    }
+  }
+  return unresolved;
+}
 
 /** Parameter count used to match an interface member with its implementation (C# requires equal lists). */
 function parameterCount(method: MethodHit): number {
@@ -912,15 +1112,10 @@ export class DotnetAstExtractor implements Extractor {
     }
     const reachable = (source: Source) => sources.filter(other => other === source ||
       (other.namespace !== null && (source.namespace === other.namespace || source.usings.includes(other.namespace))));
-    for (const source of sources) {
-      for (const other of reachable(source)) {
-        if (other === source) continue;
-        const using = [...source.text.matchAll(new RegExp(USING_RE.source, "g"))].find(m => m[1] === other.namespace);
-        addEdge({ from: fileId(source), to: fileId(other), kind: "imports", provenance: "INFERRED",
-          evidence: { file: source.path, line: using ? lineAt(source.text, using.index) : 1 } });
-      }
-    }
+    // File pairs the former namespace expansion linked (`imports` INFERRED), now only counted.
+    const namespaceImportsSkipped = sources.reduce((count, source) => count + reachable(source).length - 1, 0);
     const hierarchy = indexHierarchy(sources);
+    const unresolvedTypeUses = emitTypeUseImports(sources, hierarchy, fileId, addEdge);
     const unresolvedBases = emitTypeRelations(sources, hierarchy, classId, methodId, addEdge);
     const requestHandlers = indexRequestHandlers(sources, hierarchy);
     /**
@@ -1256,6 +1451,7 @@ export class DotnetAstExtractor implements Extractor {
       builtAt: new Date().toISOString(), sourceFingerprint: fingerprintDotnetSources(root),
       extractorId: this.id, extractorVersion: this.version, nodes, edges,
       stats: { nodeCount: nodes.length, edgeCount: edges.length, unresolvedBases, unresolvedCalls,
+        namespaceImportsSkipped, unresolvedTypeUses,
         dispatchLinks: edges.filter(edge => edge.kind === "dispatches").length, ...withoutCalls } };
   }
 }
