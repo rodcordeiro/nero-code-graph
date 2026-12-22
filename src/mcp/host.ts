@@ -172,7 +172,7 @@ export class CodeGraphMcpHost {
 const relationFilterSchema = z
   .array(z.enum([
     "imports", "imports_from", "calls", "contains", "method",
-    "inherits", "implements", "dispatches", "reads", "writes", "maps_to",
+    "inherits", "implements", "dispatches", "reads", "writes", "maps_to", "publishes", "consumes",
   ]))
   .optional();
 

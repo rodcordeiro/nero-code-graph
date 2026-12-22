@@ -13,9 +13,16 @@
 
 **Blocked by:** —
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] ADR 0007 no formato dos existentes.
-- [ ] Golden v2 ganha um nó `channel` com `boundaryName` e uma aresta `publishes` (mesmo teste de contrato).
-- [ ] Testes de id cobrem `channel` e o id qualificado.
-- [ ] `npm test` e typecheck verdes.
+- [x] ADR 0007 no formato dos existentes.
+- [x] Golden v2 ganha um nó `channel` com `boundaryName` e uma aresta `publishes` (mesmo teste de contrato).
+- [x] Testes de id cobrem `channel` e o id qualificado.
+- [x] `npm test` e typecheck verdes.
+
+## Notas de entrega
+
+- ADR: [0007](../ADRs/0007-ponto-de-fronteira-e-conjunto-de-grafos.md). Contrato: `NodeKind` + `channel`; `EdgeKind` + `publishes`/`consumes`; `GraphNode.boundaryName`; `HopKind = EdgeKind | "crosses_boundary"` em `QueryHop.kind`; `qualifyNodeId`/`splitQualifiedNodeId` exportados em `src/contracts`. `relationFilter` aceita `publishes`/`consumes` e recusa `crosses_boundary`. `dotnet-ast` 0.6.0.
+- **Desvio (aditivo, pequeno):** `QueryHop` ganhou `boundaryName?` opcional para o hop `crosses_boundary`, que a spec pede na resposta (fatia 5). Os `repoKey` dos dois lados não viraram campos: saem dos ids qualificados `repoKey::nodeId`.
+- `boundaryName` ficou opcional no tipo: os nós `table` da 0.5.0 não o trazem e a fatia 3 passa a emiti-lo. O golden v2 já traz `boundaryName` na tabela e no `channel`, e o teste de contrato exige `kind:boundaryName === id` quando o campo existe.
+- `qualifyNodeId` recusa `repoKey` vazio ou com `::`; `splitQualifiedNodeId` separa no primeiro `::`.

@@ -1,18 +1,21 @@
 import type { NodeKind } from "./types.js";
 
-/** Node kinds whose id carries no file path (ADR-0006). */
-export type DataStoreNodeKind = "table" | "column";
+/** Node kinds whose id carries no file path (ADR-0006, ADR-0007). */
+export type DataStoreNodeKind = "table" | "column" | "channel";
 
 /**
- * Parts of a Node.id. File-owned kinds carry `relativePath`; `table`/`column` do not
- * (their symbol is `NOME` / `TABELA.COLUNA`, normalized to upper case).
+ * Parts of a Node.id. File-owned kinds carry `relativePath`; `table`/`column`/`channel` do not
+ * (their symbol is `NOME` / `TABELA.COLUNA` in upper case, `destino/nome` in lower case).
  */
 export type NodeIdParts =
   | { kind: Exclude<NodeKind, DataStoreNodeKind>; relativePath: string; symbol: string }
   | { kind: DataStoreNodeKind; symbol: string; relativePath?: undefined };
 
 const FILE_KINDS = new Set<string>(["file", "class", "method", "property"]);
-const DATA_STORE_KINDS = new Set<string>(["table", "column"]);
+const DATA_STORE_KINDS = new Set<string>(["table", "column", "channel"]);
+
+/** Separator of a repoKey-qualified id in graph-set responses (ADR-0007). */
+const QUALIFIED_SEPARATOR = "::";
 
 /** Normalize to forward-slash relative path (no leading `./`). */
 export function normalizeRelativePath(path: string): string {
@@ -22,7 +25,8 @@ export function normalizeRelativePath(path: string): string {
 /**
  * Stable Node.id (Q10, ADR-0006). Same inputs → same id across rebuilds.
  * - `file`/`class`/`method`/`property`: `kind:relative/path#symbol` (property symbol `Classe.Propriedade`);
- * - `table`: `table:NOME`; `column`: `column:TABELA.COLUNA` — upper case, no owner, no path.
+ * - `table`: `table:NOME`; `column`: `column:TABELA.COLUNA` — upper case, no owner, no path;
+ * - `channel`: `channel:destino/nome` or `channel:nome` — lower case, no path (ADR-0007).
  */
 export function makeNodeId(parts: NodeIdParts): string {
   if (!parts.symbol) {
@@ -32,7 +36,8 @@ export function makeNodeId(parts: NodeIdParts): string {
     if (!DATA_STORE_KINDS.has(parts.kind)) {
       throw new Error(`Node.id of kind ${parts.kind} requires a relativePath`);
     }
-    return `${parts.kind}:${parts.symbol.toUpperCase()}`;
+    const symbol = parts.kind === "channel" ? parts.symbol.toLowerCase() : parts.symbol.toUpperCase();
+    return `${parts.kind}:${symbol}`;
   }
   return `${parts.kind}:${normalizeRelativePath(parts.relativePath)}#${parts.symbol}`;
 }
@@ -61,4 +66,29 @@ export function parseNodeId(id: string): NodeIdParts {
     relativePath: id.slice(colon + 1, hash),
     symbol: id.slice(hash + 1),
   };
+}
+
+/**
+ * Qualify a Node.id by the repoKey of its graph (`repoKey::nodeId`), as graph-set responses do
+ * (ADR-0007). Ids inside each GraphDocument stay unqualified.
+ * @throws when `repoKey` is empty or contains `::`, or `nodeId` is empty.
+ */
+export function qualifyNodeId(repoKey: string, nodeId: string): string {
+  if (!repoKey || repoKey.includes(QUALIFIED_SEPARATOR)) {
+    throw new Error(`Invalid repoKey for a qualified id: ${repoKey}`);
+  }
+  if (!nodeId) throw new Error("Qualified id requires a non-empty Node.id");
+  return `${repoKey}${QUALIFIED_SEPARATOR}${nodeId}`;
+}
+
+/**
+ * Inverse of `qualifyNodeId`: splits at the first `::` (a repoKey never contains it).
+ * @throws when the id is not qualified.
+ */
+export function splitQualifiedNodeId(qualifiedId: string): { repoKey: string; nodeId: string } {
+  const at = qualifiedId.indexOf(QUALIFIED_SEPARATOR);
+  const repoKey = at > 0 ? qualifiedId.slice(0, at) : "";
+  const nodeId = at > 0 ? qualifiedId.slice(at + QUALIFIED_SEPARATOR.length) : "";
+  if (!repoKey || !nodeId) throw new Error(`Invalid qualified Node.id: ${qualifiedId}`);
+  return { repoKey, nodeId };
 }

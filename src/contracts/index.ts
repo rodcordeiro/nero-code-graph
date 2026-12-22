@@ -4,6 +4,7 @@ export type {
   GraphEdge,
   GraphNode,
   GraphSchemaVersion,
+  HopKind,
   NodeKind,
   Provenance,
   QueryEnvelope,
@@ -19,6 +20,8 @@ export {
   makeNodeId,
   normalizeRelativePath,
   parseNodeId,
+  qualifyNodeId,
+  splitQualifiedNodeId,
   type DataStoreNodeKind,
   type NodeIdParts,
 } from "./node-id.js";

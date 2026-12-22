@@ -39,6 +39,7 @@
       "kind": "table",
       "name": "ORDERS",
       "objectType": "table",
+      "boundaryName": "ORDERS",
       "location": { "file": "src/Orders/Order.cs", "line": 9 }
     },
     {
@@ -46,6 +47,13 @@
       "kind": "column",
       "name": "TOTAL",
       "location": { "file": "src/Orders/Order.cs", "line": 9 }
+    },
+    {
+      "id": "channel:intranet/orders_closed",
+      "kind": "channel",
+      "name": "orders_closed",
+      "boundaryName": "intranet/orders_closed",
+      "location": { "file": "src/Orders/Order.cs", "line": 10 }
     }
   ],
   "edges": [
@@ -104,10 +112,17 @@
       "kind": "maps_to",
       "provenance": "EXTRACTED",
       "evidence": { "file": "src/Orders/Order.cs", "line": 5 }
+    },
+    {
+      "from": "method:src/Orders/Order.cs#Close",
+      "to": "channel:intranet/orders_closed",
+      "kind": "publishes",
+      "provenance": "INFERRED",
+      "evidence": { "file": "src/Orders/Order.cs", "line": 10 }
     }
   ],
   "stats": {
-    "nodeCount": 6,
-    "edgeCount": 8
+    "nodeCount": 7,
+    "edgeCount": 9
   }
 }

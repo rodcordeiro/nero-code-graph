@@ -5,10 +5,11 @@ Tipos canônicos: `src/contracts/`. Golden: `fixtures/minimal/graph.golden.json`
 ## GraphDocument (schemaVersion 2)
 
 - **v2** ([ADR-0006](../../docs/ADRs/0006-schema-v2-nos-de-dados.md)): tipos de nó `property`, `table`, `column`; relações `reads`, `writes`, `maps_to`; `contains` também liga classe → propriedade e tabela → coluna. Os três extratores emitem v2 (só o `dotnet-ast` ≥ 0.5.0 produz nós de dados); o `CodeGraph` lê v1 e v2. Garantias das relações novas em [Dados](#dados-propriedades-tabelas-e-colunas-net-dotnet-ast--050).
+- **v2 aditivo** ([ADR-0007](../../docs/ADRs/0007-ponto-de-fronteira-e-conjunto-de-grafos.md)): tipo de nó `channel` (fila/tópico) e relações `publishes`/`consumes` (método → `channel`, sempre `INFERRED`); `boundaryName` em `channel` e `table` = id sem o prefixo `kind:`. O hop `crosses_boundary` (`HopKind`) existe só em `QueryHop`, nunca em `GraphEdge` nem em `relationFilter`. Exceção explícita à regra de conjunto fechado do ADR-0006.
 - **Consumidor v1** (_hipótese_ a confirmar no nero-core): ignorar tipos de nó e relações desconhecidos ou reconstruir; nenhum consumidor deve falhar por um tipo desconhecido.
 
 - **Identidade:** `target.repoKey` / `rootLabel`; nunca caminho absoluto da máquina. `location.file` é relativo ao bound root, com `/`.
-- **`Node.id`** = `kind:relative/path#symbol` (`makeNodeId`); `property` usa `#Classe.Propriedade`; `table:NOME` e `column:TABELA.COLUNA` não têm caminho e saem em maiúsculas, sem owner. Fica estável entre rebuilds enquanto o símbolo não muda (Q10). Sobrecargas no mesmo arquivo colapsam num id só (limite do v1).
+- **`Node.id`** = `kind:relative/path#symbol` (`makeNodeId`); `property` usa `#Classe.Propriedade`; `table:NOME` e `column:TABELA.COLUNA` não têm caminho e saem em maiúsculas, sem owner; `channel:destino/nome` (ou `channel:nome`) não tem caminho e sai em minúsculas. Na resposta de um conjunto de grafos o id vem qualificado: `repoKey::nodeId` (`qualifyNodeId`/`splitQualifiedNodeId`). Fica estável entre rebuilds enquanto o símbolo não muda (Q10). Sobrecargas no mesmo arquivo colapsam num id só (limite do v1).
 - **Manifest** (`kind: code-graph-manifest`) no Knowledge Repo: fingerprint, builtAt, `primaryLocation` relativa e contagens. **Nunca** nodes/edges/`links:` (Q13).
 - **Rebuild:** `trigger` explícito ou mismatch de fingerprint; `codeOnly: true`.
 

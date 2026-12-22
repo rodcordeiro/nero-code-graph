@@ -1,4 +1,7 @@
-/** GraphDocument and related contracts. schemaVersion 2 adds data nodes (spec 004, ADR-0006). */
+/**
+ * GraphDocument and related contracts. schemaVersion 2 adds data nodes (spec 004, ADR-0006) and,
+ * additively, `channel` + `publishes`/`consumes` (spec 005, ADR-0007).
+ */
 
 /** Version every extractor emits. */
 export const GRAPH_SCHEMA_VERSION = 2 as const;
@@ -10,10 +13,11 @@ export const GRAPH_SCHEMA_VERSION = 2 as const;
 export type GraphSchemaVersion = 1 | typeof GRAPH_SCHEMA_VERSION;
 
 /**
- * `property`, `table` and `column` exist from schemaVersion 2 on (ADR-0006). `table`/`column` ids
- * have no owning file (`table:NOME`, `column:TABELA.COLUNA`).
+ * `property`, `table` and `column` exist from schemaVersion 2 on (ADR-0006); `channel` (queue or
+ * topic) is an additive v2 kind (ADR-0007). `table`/`column`/`channel` ids have no owning file
+ * (`table:NOME`, `column:TABELA.COLUNA`, `channel:destino/nome`).
  */
-export type NodeKind = "file" | "class" | "method" | "property" | "table" | "column";
+export type NodeKind = "file" | "class" | "method" | "property" | "table" | "column" | "channel";
 
 export type EdgeKind =
   | "imports"
@@ -32,7 +36,18 @@ export type EdgeKind =
   /** Method → property, table or column it writes (schemaVersion 2). */
   | "writes"
   /** Class → table; property → column (schemaVersion 2). */
-  | "maps_to";
+  | "maps_to"
+  /** Method → `channel` it publishes to. Always `INFERRED` (ADR-0007). */
+  | "publishes"
+  /** Method → `channel` it consumes from. Always `INFERRED` (ADR-0007). */
+  | "consumes";
+
+/**
+ * Kind of a response hop: a stored edge kind, or `crosses_boundary` for the passage between two
+ * graphs of a graph set through matching boundary names. `crosses_boundary` is computed at query
+ * time and never persisted in a `GraphEdge` or in `links:` (ADR-0007, Q13).
+ */
+export type HopKind = EdgeKind | "crosses_boundary";
 
 export type Provenance = "EXTRACTED" | "INFERRED" | "AMBIGUOUS";
 
@@ -91,6 +106,11 @@ export type GraphNode = {
   columnType?: string;
   /** `property` only: declared type as written in source, whitespace removed (`List<Item>`, `int?`). */
   declaredType?: string;
+  /**
+   * `channel`/`table` only: boundary name matched across the graphs of a graph set — the id
+   * without the `kind:` prefix (`destino/nome` lower case; `NOME` upper case, owner apart). ADR-0007.
+   */
+  boundaryName?: string;
 };
 
 export type GraphEdge = {
@@ -238,9 +258,14 @@ export type QueryEnvelope = {
 export type QueryHop = {
   from: string;
   to: string;
-  kind: EdgeKind;
+  kind: HopKind;
   provenance: Provenance;
   evidence?: SourceLocation;
+  /**
+   * `crosses_boundary` only: the matched boundary name. Provenance is `INFERRED` for the same full
+   * name on both sides, `AMBIGUOUS` when one side lacks owner/destination (ADR-0007).
+   */
+  boundaryName?: string;
 };
 
 export type QueryResponse<TPayload> = {

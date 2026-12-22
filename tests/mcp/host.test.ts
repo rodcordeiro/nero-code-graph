@@ -45,10 +45,13 @@ describe("MCP host cg_* tools", () => {
     ]);
   });
 
-  it("accepts hierarchy, dispatch and data relations in relationFilter", () => {
+  it("accepts hierarchy, dispatch, data and messaging relations in relationFilter", () => {
     const schema = z.object(neighborsSchema);
     expect(schema.safeParse({ nodeId: "x", relationFilter: ["inherits", "implements", "dispatches"] }).success).toBe(true);
     expect(schema.safeParse({ nodeId: "x", relationFilter: ["reads", "writes", "maps_to"] }).success).toBe(true);
+    expect(schema.safeParse({ nodeId: "x", relationFilter: ["publishes", "consumes"] }).success).toBe(true);
+    // Response-only hop kind (ADR-0007): never a stored edge, so never a filter value.
+    expect(schema.safeParse({ nodeId: "x", relationFilter: ["crosses_boundary"] }).success).toBe(false);
     expect(schema.safeParse({ nodeId: "x", relationFilter: ["overrides"] }).success).toBe(false);
   });
 
