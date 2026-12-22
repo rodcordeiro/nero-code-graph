@@ -6,6 +6,7 @@ import {
   type SampledCount,
   type UnparsedSqlReason,
 } from "../../contracts/types.js";
+import { argumentSpans, constantField, lineAt, literalValue, matching } from "./csharp-text.js";
 
 /**
  * Dapper command methods recognized by default (spec 004, "SQL do Dapper"): the `Query*` / `Execute*`
@@ -82,7 +83,7 @@ export function extractDapperSql(sources: DapperSource[], commandMethods: readon
         const commandDefinition = name === "CommandDefinition" && /\bnew\s+(?:Dapper\s*\.\s*)?$/.test(source.text.slice(Math.max(0, at - 30), at));
         if (!commandDefinition && (!isCommand(name) || !(m[1] || bareCall(source.text, at)))) continue;
         const open = at + m[0].length - 1;
-        const close = matching(source.text, open);
+        const close = matching(source.text, open, "(", ")");
         if (close < 0) continue;
         const arg = commandArgument(source, open, close);
         if (!arg || /^new\s+(?:Dapper\s*\.\s*)?CommandDefinition\b/.test(arg.masked.trim())) continue;
@@ -143,22 +144,7 @@ export function extractDapperSql(sources: DapperSource[], commandMethods: readon
       parseError: sampled(unparsed.parseError) } };
 }
 
-/** 1-based line of `offset` in `text`. */
-export function lineAt(text: string, offset: number): number {
-  let line = 1;
-  for (let k = 0; k < offset; k++) if (text[k] === "\n") line++;
-  return line;
-}
 
-/** Index of the delimiter closing `text[open]` (masked text), or -1. */
-export function matching(text: string, open: number, o = "(", c = ")"): number {
-  let depth = 0;
-  for (let k = open; k < text.length; k++) {
-    if (text[k] === o) depth++;
-    else if (text[k] === c && --depth === 0) return k;
-  }
-  return -1;
-}
 
 /** Single type argument of the call whose first argument starts with the `new CommandDefinition` at `at`. */
 function enclosingTypeArgument(text: string, at: number): string | undefined {
@@ -172,32 +158,10 @@ function bareCall(text: string, at: number): boolean {
   return /[=(,;{}?:]$/.test(before) || /(?:^|\W)(?:return|await)$/.test(before);
 }
 
-/** Top-level argument spans of `(open, close)` in masked text. */
-export function argumentSpans(text: string, open: number, close: number): Array<[number, number]> {
-  const spans: Array<[number, number]> = [];
-  let depth = 0;
-  let start = open + 1;
-  for (let k = open + 1; k < close; k++) {
-    const ch = text[k];
-    if ("([{".includes(ch)) depth++;
-    else if (")]}".includes(ch)) depth--;
-    else if (ch === "<" && /\w\s*$/.test(text.slice(start, k)) && text.indexOf(">", k) < close) {
-      // Generic argument list inside an argument (`new List<int, string>()`): skip to `>`.
-      const end = text.indexOf(">", k);
-      if (!text.slice(k, end).includes("(")) k = end;
-    } else if (ch === "," && depth === 0) {
-      spans.push([start, k]);
-      start = k + 1;
-    }
-  }
-  spans.push([start, close]);
-  return spans;
-}
 
 /** The command-text argument: the one named `sql`/`commandText`, else the first positional one. */
 function commandArgument(source: DapperSource, open: number, close: number): { from: number; to: number; masked: string } | null {
-  const spans = argumentSpans(source.text, open, close)
-    .filter(([a, b]) => source.raw.slice(a, b).trim() !== "");
+  const spans = argumentSpans(source.text, source.raw, open, close);
   const named = /^\s*([A-Za-z_]\w*)\s*:(?!:)/;
   const pick = spans.find(([a, b]) => /^(?:sql|commandText)$/.test(source.text.slice(a, b).match(named)?.[1] ?? ""))
     ?? spans.find(([a, b]) => !named.test(source.text.slice(a, b)));
@@ -226,19 +190,6 @@ function operands(text: string, from: number, to: number): Array<[number, number
   return out;
 }
 
-/** Decoded content of a non-interpolated C# string literal (raw text of the whole literal), else null. */
-export function literalValue(raw: string): string | null {
-  const t = raw.trim();
-  if (/^"{3,}/.test(t)) {
-    const quotes = t.match(/^"+/)![0].length;
-    return t.slice(quotes, t.length - quotes);
-  }
-  if (t.startsWith('@"') && t.endsWith('"')) return t.slice(2, -1).replace(/""/g, '"');
-  if (t.startsWith('"') && t.endsWith('"') && t.length >= 2) {
-    return t.slice(1, -1).replace(/\\(.)/g, (_, c: string) => ({ n: "\n", r: "\r", t: "\t" } as Record<string, string>)[c] ?? c);
-  }
-  return null;
-}
 
 const isInterpolated = (raw: string) => /^(?:\$+@?|@\$+)"/.test(raw.trim());
 
@@ -299,16 +250,6 @@ function localDefinition(source: DapperSource, method: DapperSource["methods"][n
   return { from, to, reassigned };
 }
 
-/** Initializer of a `const string` / `static readonly string` field of `cls`. */
-export function constantField(source: Pick<DapperSource, "text">, cls: { bodyStart: number; bodyEnd: number }, name: string): { from: number; to: number } | null {
-  const body = source.text.slice(cls.bodyStart, cls.bodyEnd);
-  const re = new RegExp(String.raw`\b(?:const|static\s+readonly|readonly\s+static)\s+(?:string|String)\s+${name}\s*=(?!=)`);
-  const m = body.match(re);
-  if (!m) return null;
-  const from = cls.bodyStart + m.index! + m[0].length;
-  const to = source.text.indexOf(";", from);
-  return to < 0 ? null : { from, to };
-}
 
 // ---------------------------------------------------------------------------------------------
 // Tolerant SQL identifier parser.

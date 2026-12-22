@@ -1,6 +1,6 @@
 import { makeNodeId } from "../../contracts/node-id.js";
 import type { GraphEdge, GraphNode } from "../../contracts/types.js";
-import { argumentSpans, constantField, lineAt, literalValue, matching } from "./dapper-sql.js";
+import { argumentSpans, constantField, lineAt, literalValue, matching, splitTopLevel } from "./csharp-text.js";
 
 /** Minimal view of a C# type declaration the EF Core scan needs (offsets into the masked text). */
 export type EfClass = { name: string; start: number; bodyStart: number; bodyEnd: number; bases: string[] };
@@ -141,21 +141,6 @@ function genericArguments(reference: string): string[] {
   return generic ? splitTopLevel(generic[1]) : [];
 }
 
-function splitTopLevel(list: string): string[] {
-  const parts: string[] = [];
-  let depth = 0;
-  let start = 0;
-  for (let k = 0; k < list.length; k++) {
-    if (list[k] === "<") depth++;
-    else if (list[k] === ">") depth--;
-    else if (list[k] === "," && depth === 0) {
-      parts.push(list.slice(start, k).trim());
-      start = k + 1;
-    }
-  }
-  parts.push(list.slice(start).trim());
-  return parts.filter(Boolean);
-}
 
 type Call = { at: number; close: number; args: Array<[number, number]> };
 
@@ -166,9 +151,9 @@ function calls(source: EfSource, cls: EfClass, name: string): Call[] {
   for (const m of body.matchAll(new RegExp(String.raw`\.\s*${name}\s*\(`, "g"))) {
     const at = cls.bodyStart + m.index;
     const open = at + m[0].length - 1;
-    const close = matching(source.text, open);
+    const close = matching(source.text, open, "(", ")");
     if (close < 0) continue;
-    out.push({ at, close, args: nonEmpty(source, argumentSpans(source.text, open, close)) });
+    out.push({ at, close, args: argumentSpans(source.text, source.raw, open, close) });
   }
   return out;
 }
@@ -190,17 +175,13 @@ function chainedCalls(source: EfSource, close: number): Array<{ name: string; ar
     const m = link.exec(text);
     if (!m) return out;
     const open = at + m[0].length - 1;
-    const end = matching(text, open);
+    const end = matching(text, open, "(", ")");
     if (end < 0) return out;
-    out.push({ name: m[1], args: nonEmpty(source, argumentSpans(text, open, end)) });
+    out.push({ name: m[1], args: argumentSpans(text, source.raw, open, end) });
     at = end + 1;
   }
 }
 
-/** Spans that are not blank in the raw text (masked literals are blank in `text`). */
-function nonEmpty(source: EfSource, spans: Array<[number, number]>): Array<[number, number]> {
-  return spans.filter(([a, b]) => source.raw.slice(a, b).trim() !== "");
-}
 
 /**
  * String value of an argument span: a non-interpolated literal, or a `const`/`static readonly`
