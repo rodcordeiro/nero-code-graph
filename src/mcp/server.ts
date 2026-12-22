@@ -95,7 +95,7 @@ export function createMcpServer(options: McpHostOptions): McpServer {
     server.registerTool(
       "cg_list_graph_set",
       {
-        description: "List the graphs of the configured graph set (NCG_GRAPH_SET): repoKey, exists, stale, fingerprint, extractor version, schemaVersion.",
+        description: "List the graphs of the configured graph set (NCG_GRAPH_SET): repoKey, exists, stale, fingerprint, extractor version, schemaVersion; plus informational indicators: queues published without consumer, consumed without publisher, tables written without reader in the set.",
         inputSchema: {},
         annotations: { readOnlyHint: true },
       },

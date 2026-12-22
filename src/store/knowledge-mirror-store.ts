@@ -35,7 +35,30 @@ export type CodeGraphManifest = {
     nodeCount: number;
     edgeCount: number;
   };
+  /**
+   * Boundary names the graph exposes (ADR-0007, spec 005): names only, sorted and unique — never
+   * nodes, edges, matches or `links:` (Q13). Omitted when the graph has no boundary point.
+   */
+  boundaryNames?: {
+    channels: string[];
+    tables: string[];
+  };
 };
+
+/**
+ * Boundary names of a graph for the Manifest: `boundaryName` of `channel` and `table` nodes (or the
+ * id without the `kind:` prefix for artifacts that predate the attribute), sorted and unique.
+ * @returns `undefined` when the graph has no boundary point.
+ */
+export function manifestBoundaryNames(doc: GraphDocument): CodeGraphManifest["boundaryNames"] {
+  const names = { channel: new Set<string>(), table: new Set<string>() };
+  for (const node of doc.nodes) {
+    if (node.kind !== "channel" && node.kind !== "table") continue;
+    names[node.kind].add(node.boundaryName ?? node.id.slice(node.kind.length + 1));
+  }
+  if (names.channel.size === 0 && names.table.size === 0) return undefined;
+  return { channels: [...names.channel].sort(), tables: [...names.table].sort() };
+}
 
 export type KnowledgeMirrorStoreOptions = {
   /** Knowledge Repo root (allowlisted). Manifest is written under it. */
@@ -152,6 +175,8 @@ export class KnowledgeMirrorStore implements GraphStore {
         edgeCount: doc.edges.length,
       },
     };
+    const boundaryNames = manifestBoundaryNames(doc);
+    if (boundaryNames) manifest.boundaryNames = boundaryNames;
     const text = JSON.stringify(manifest, null, 2);
     if (/"nodes"\s*:|"edges"\s*:|"links"\s*:/.test(text)) {
       throw new PathSecurityError("manifest must not contain graph payload");

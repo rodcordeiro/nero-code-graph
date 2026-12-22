@@ -18,6 +18,10 @@ const goldenPath = join(
   dirname(fileURLToPath(import.meta.url)),
   "../../fixtures/minimal/graph.golden.json",
 );
+const goldenV2Path = join(
+  dirname(fileURLToPath(import.meta.url)),
+  "../../fixtures/minimal/graph.golden.v2.json",
+);
 
 describe("KnowledgeMirrorStore (Q13)", () => {
   it("writes Manifest in KR and opaque blob outside KR", async () => {
@@ -62,6 +66,32 @@ describe("KnowledgeMirrorStore (Q13)", () => {
     });
     expect(neighbors.envelope.backend).toBe("knowledge_mirror");
     expect("hops" in neighbors.payload).toBe(true);
+  });
+
+  it("Manifest lists the graph's boundary names (spec 005) without nodes, edges or links", async () => {
+    const base = mkdtempSync(join(tmpdir(), "ncg-km-bn-"));
+    const knowledgeRoot = join(base, "kr");
+    const blobRoot = join(base, "opaque");
+    mkdirSync(knowledgeRoot);
+    mkdirSync(blobRoot);
+    const mirror = new KnowledgeMirrorStore({ knowledgeRoot, blobRoot, allowedRoots: [base] });
+    const cg = new CodeGraph({ extractor: new FixtureExtractor(goldenV2Path), store: mirror, backend: "knowledge_mirror" });
+    await cg.rebuild({ repoKey: "demo", rootLabel: "fixtures/minimal" });
+
+    const manifest = await mirror.readManifest();
+    expect(manifest?.boundaryNames).toEqual({ channels: ["intranet/orders_closed"], tables: ["ORDERS"] });
+    const text = readFileSync(mirror.manifestPath, "utf8");
+    expect(text).not.toMatch(/"nodes"\s*:|"edges"\s*:|"links"\s*:/);
+    expect(text).not.toMatch(/"publishes"|"reads"|"writes"|channel:|table:/);
+  });
+
+  it("Manifest omits boundary names when the graph has none", async () => {
+    const base = mkdtempSync(join(tmpdir(), "ncg-km-nobn-"));
+    mkdirSync(join(base, "kr"));
+    mkdirSync(join(base, "opaque"));
+    const mirror = new KnowledgeMirrorStore({ knowledgeRoot: join(base, "kr"), blobRoot: join(base, "opaque"), allowedRoots: [base] });
+    await new CodeGraph({ extractor: new FixtureExtractor(goldenPath), store: mirror }).rebuild({ repoKey: "demo", rootLabel: "." });
+    expect(await mirror.readManifest()).not.toHaveProperty("boundaryNames");
   });
 
   it("rejects blob root inside Knowledge Repo", () => {

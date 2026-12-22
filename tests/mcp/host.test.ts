@@ -268,6 +268,22 @@ describe("MCP host graph set (spec 005, ADR-0007)", () => {
     ]);
   });
 
+  it("listing reports queues published without consumer, consumed without publisher and tables written without reader", async () => {
+    const { h } = await graphSetHost({
+      a: { ...flowCheckout({ publish: "x_in", sql: "INSERT INTO LOG (ID) VALUES (:id)" }), "Orfa.cs": flowCheckout({ publish: "orfa" })["Flow.cs"].replace("class Flow", "class Orfa") },
+      b: flowCheckout({ consume: "x_in", sql: "INSERT INTO PEDIDO (ID) VALUES (:id)" }),
+      c: { ...flowCheckout({ consume: "sem_produtor", sql: "SELECT ID FROM PEDIDO" }), "Local.cs": flowCheckout({ sql: "SELECT ID FROM LOG" })["Flow.cs"].replace("class Flow", "class Local") },
+      d: flowCheckout({ sql: "INSERT INTO AUDITORIA (ID) VALUES (:id)" }),
+    });
+
+    const { indicators } = JSON.parse((await h.cg_list_graph_set()).content[0].text);
+    expect(indicators).toEqual({
+      publishedWithoutConsumer: [{ id: "a::channel:orfa", boundaryName: "orfa" }],
+      consumedWithoutPublisher: [{ id: "c::channel:sem_produtor", boundaryName: "sem_produtor" }],
+      writtenWithoutReader: [{ id: "d::table:AUDITORIA", boundaryName: "AUDITORIA" }],
+    });
+  });
+
   it("queries a boundary point in every graph: qualified ids, data hops per graph and one envelope per graph", async () => {
     const { parent, h } = await graphSetHost({
       vendas: dapperCheckout("INSERT INTO VENDAS.PEDIDO (ID) VALUES (:id)"),
@@ -283,14 +299,33 @@ describe("MCP host graph set (spec 005, ADR-0007)", () => {
     expect(body.envelopes.map((e: { repoKey: string; stale: boolean }) => `${e.repoKey} ${e.stale}`))
       .toEqual(["vendas false", "faturamento false", "cadastro false"]);
     expect(body.payload.points).toEqual([
-      { id: "vendas::table:PEDIDO", kind: "table", boundaryName: "PEDIDO", owner: "VENDAS", provenance: "INFERRED" },
-      { id: "faturamento::table:PEDIDO", kind: "table", boundaryName: "PEDIDO", provenance: "INFERRED" },
+      { id: "vendas::table:PEDIDO", kind: "table", boundaryName: "PEDIDO", owner: "VENDAS", provenance: "AMBIGUOUS" },
+      { id: "faturamento::table:PEDIDO", kind: "table", boundaryName: "PEDIDO", provenance: "AMBIGUOUS" },
     ]);
     expect(body.payload.hops.map((hop: { from: string; to: string; kind: string; evidence: { file: string } }) =>
       `${hop.from} ${hop.kind} ${hop.to} ${hop.evidence.file}`)).toEqual([
       "vendas::method:Repo.cs#Run writes vendas::table:PEDIDO Repo.cs",
       "faturamento::method:Repo.cs#Run reads faturamento::table:PEDIDO Repo.cs",
     ]);
+  });
+
+  it("boundary query uses the path's match: owner on one side only is AMBIGUOUS, same owner on both sides INFERRED", async () => {
+    const { h } = await graphSetHost({
+      vendas: dapperCheckout("INSERT INTO VENDAS.PEDIDO (ID) VALUES (:id)"),
+      faturamento: dapperCheckout("SELECT ID FROM VENDAS.PEDIDO"),
+      relatorio: dapperCheckout("SELECT ID FROM PEDIDO"),
+      cadastro: dapperCheckout("SELECT ID FROM VENDAS.CLIENTE"),
+      auditoria: dapperCheckout("SELECT ID FROM VENDAS.CLIENTE"),
+    });
+    const points = async (boundaryName: string) => JSON.parse((await h.cg_query_boundary({ boundaryName })).content[0].text)
+      .payload.points.map((p: { id: string; provenance: string }) => `${p.id} ${p.provenance}`);
+
+    expect(await points("PEDIDO")).toEqual([
+      "vendas::table:PEDIDO AMBIGUOUS",
+      "faturamento::table:PEDIDO AMBIGUOUS",
+      "relatorio::table:PEDIDO AMBIGUOUS",
+    ]);
+    expect(await points("CLIENTE")).toEqual(["cadastro::table:CLIENTE INFERRED", "auditoria::table:CLIENTE INFERRED"]);
   });
 
   it("shortest path across the set: publisher in A to reader in C through a queue and a table, two crosses_boundary hops", async () => {

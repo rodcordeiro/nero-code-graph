@@ -2,13 +2,14 @@
 name: nero-code-graph
 description: >-
   Code-graph Pack (MCP cg_*): who-calls, who-imports, neighbors, shortest path,
-  GraphDocument freshness. Use for structural code questions on a bound checkout;
+  GraphDocument freshness, who publishes/consumes a queue or writes/reads a table across
+  a graph set. Use for structural code questions on a bound checkout or graph set;
   complement to Nero Knowledge (ops/decisions) — never AST edges as Nero links.
 ---
 
 # nero-code-graph
 
-Optional **Pack** for nero-core. Server `nero-code-graph` exposes `cg_*` tools over a **CodeGraph**: rebuild and query a **GraphDocument** (file / class / method **Nodes**, `imports` / `calls` **Edges** with **Provenance**; in C# since `schemaVersion` 2 also property / table / column nodes with `reads` / `writes` / `maps_to`).
+Optional **Pack** for nero-core. Server `nero-code-graph` exposes `cg_*` tools over a **CodeGraph**: rebuild and query a **GraphDocument** (file / class / method **Nodes**, `imports` / `calls` **Edges** with **Provenance**; in C# since `schemaVersion` 2 also property / table / column nodes with `reads` / `writes` / `maps_to`, and since `dotnet-ast` 0.6.0 `channel` nodes with `publishes` / `consumes`). With `NCG_GRAPH_SET` the host also queries a **graph set** (several checkouts, each with its own artifact and freshness) through **boundary points** (queues and tables) matched by **boundary name**.
 
 ## Complement to Nero
 
@@ -52,6 +53,9 @@ Completion: response has envelope + payload; prefer **EXTRACTED** hops with `fil
 | Node by id (`kind:path#symbol`) | `cg_get_node` |
 | Directed path between two ids | `cg_shortest_path` |
 | Who reads / writes a property, table or column; column-to-column lineage (C#) | `cg_get_neighbors` with `relationFilter: ["reads", "writes", "maps_to"]`; `cg_shortest_path` with `direction: "both"` and the same filter |
+| Who publishes / consumes a queue in this checkout (C#) | `cg_get_neighbors` on `channel:destino/nome` (or `channel:nome`), `direction: "incoming"`, `relationFilter: ["publishes", "consumes"]` |
+| Both sides of a queue or table across repos | `cg_query_boundary` (graph set); queues/tables without the other side: `cg_list_graph_set` → `indicators` |
+| Flow from a method in repo A to a method in repo C | `cg_shortest_path` with `acrossGraphSet: true` and qualified ids `repoKey::nodeId` |
 | Nodes with / without an attribute; production-only or test-only (C#) | `attributeFilter` / `testCodeFilter` on `cg_query_graph` / `cg_get_neighbors` |
 
 Node ids: `method:src/orders/OrderService.ts#PlaceOrder` (see contracts in the Pack checkout).
@@ -60,12 +64,15 @@ Node ids: `method:src/orders/OrderService.ts#PlaceOrder` (see contracts in the P
 
 Completion: every answer accounts for `stale`, `sourceFingerprint` / `gitCommit`, `backend`, and edge **Provenance**.
 
-- Treat **EXTRACTED** as citable structure. Every SQL-derived edge is `INFERRED`: a candidate, not proof.
+- Treat **EXTRACTED** as citable structure. Every SQL-derived edge is `INFERRED`: a candidate, not proof. So is every `publishes` / `consumes`.
+- A `crosses_boundary` hop is a name match computed per query: `INFERRED` (same full name) or `AMBIGUOUS` (queue destination or table owner on one side only). In a graph set, check every envelope (one per `repoKey`).
 - After edits to the checkout, rebuild before treating callers as current.
 
 ### 5. Hand off to Nero (optional)
 
 Completion: operational note cites evidence; no AST edges copied into knowledge links.
+
+Queue/table owner, agreed message contract and why an integration exists belong to Nero Knowledge; cite the boundary name there, never the match as a link.
 
 ## Tool card
 

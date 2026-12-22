@@ -38,7 +38,11 @@ export type BoundaryPoint = {
   kind: NodeKind;
   boundaryName: string;
   owner?: string;
-  /** `INFERRED` for the same full name; `AMBIGUOUS` when only one side carries the destination. */
+  /**
+   * `AMBIGUOUS` when the name matches the query only without the destination, or when the point
+   * matches a point of another graph as `AMBIGUOUS` (`matchBoundaryNodes`, the path's rule: queue
+   * destination or table owner on one side only); `INFERRED` otherwise.
+   */
   provenance: Provenance;
 };
 
@@ -49,6 +53,20 @@ export type GraphSetEnvelope = Partial<QueryEnvelope> & {
   stale: boolean;
   extractorId?: string;
   extractorVersion?: string;
+};
+
+/** Boundary point flagged by a set indicator; `id` is qualified `repoKey::nodeId`. */
+export type BoundaryIndicatorPoint = { id: string; boundaryName: string };
+
+/**
+ * Informational indicators over the whole set (spec 005, stories 23 and 24): a point counts as
+ * consumed/published/read when it, or a matching point of another graph (`matchBoundaryNodes`,
+ * `INFERRED` or `AMBIGUOUS`), has that relation. Not an error: the other side may be outside the set.
+ */
+export type GraphSetIndicators = {
+  publishedWithoutConsumer: BoundaryIndicatorPoint[];
+  consumedWithoutPublisher: BoundaryIndicatorPoint[];
+  writtenWithoutReader: BoundaryIndicatorPoint[];
 };
 
 export type BoundaryQueryResult = {
@@ -185,8 +203,41 @@ export class GraphSet {
   }
 
   /**
+   * Set indicators (`GraphSetIndicators`) over every graph that has an artifact, stale or not:
+   * queues published without consumer, consumed without publisher, and tables written without
+   * reader anywhere in the set. Points in declaration order of graphs, then of nodes.
+   */
+  async indicators(): Promise<GraphSetIndicators> {
+    const points: { repoKey: string; node: GraphNode; name: string; relations: Set<EdgeKind> }[] = [];
+    for (const { repoKey, codeGraph } of this.members) {
+      const doc = await codeGraph.load();
+      if (!doc) continue;
+      const relations = new Map<string, Set<EdgeKind>>();
+      for (const edge of doc.edges) {
+        if (!BOUNDARY_RELATIONS.has(edge.kind)) continue;
+        relations.set(edge.to, (relations.get(edge.to) ?? new Set()).add(edge.kind));
+      }
+      for (const node of doc.nodes) {
+        const name = boundaryNameOf(node);
+        if (name !== null) points.push({ repoKey, node, name, relations: relations.get(node.id) ?? new Set() });
+      }
+    }
+    const reached = (point: (typeof points)[number], kind: EdgeKind) => point.relations.has(kind) || points.some((other) =>
+      other.repoKey !== point.repoKey && other.relations.has(kind) && matchBoundaryNodes(point.node, other.node) !== null);
+    const flagged = (has: EdgeKind, lacks: EdgeKind) => points
+      .filter((p) => p.relations.has(has) && !reached(p, lacks))
+      .map((p) => ({ id: qualifyNodeId(p.repoKey, p.node.id), boundaryName: p.name }));
+    return {
+      publishedWithoutConsumer: flagged("publishes", "consumes"),
+      consumedWithoutPublisher: flagged("consumes", "publishes"),
+      writtenWithoutReader: flagged("writes", "reads"),
+    };
+  }
+
+  /**
    * Who publishes, consumes, reads or writes a boundary point, in every graph of the set. Ids are
-   * qualified `repoKey::nodeId`; one envelope per graph. Graphs without an artifact are reported
+   * qualified `repoKey::nodeId`; one envelope per graph. Point provenance uses the path's match
+   * (`matchBoundaryNodes`) against the points of the other graphs. Graphs without an artifact are reported
    * (`exists: false`) and skipped. Under strict freshness any stale or missing graph refuses the
    * whole query unless `allowStale`.
    */
@@ -195,25 +246,19 @@ export class GraphSet {
     if (staleRepoKeys.length > 0) {
       return { boundaryName, envelopes, payload: { error: "graph_stale", staleRepoKeys } };
     }
-    const points: BoundaryPoint[] = [];
+    const matched: { repoKey: string; node: GraphNode; name: string; byName: Provenance }[] = [];
     const hops: QueryHop[] = [];
     for (const { repoKey, doc } of docs) {
-      const matched = new Set<string>();
+      const ids = new Set<string>();
       for (const node of doc.nodes) {
         const name = boundaryNameOf(node);
-        const provenance = name === null ? null : matchBoundaryName(boundaryName, name);
-        if (!provenance || name === null) continue;
-        matched.add(node.id);
-        points.push({
-          id: qualifyNodeId(repoKey, node.id),
-          kind: node.kind,
-          boundaryName: name,
-          ...(node.owner ? { owner: node.owner } : {}),
-          provenance,
-        });
+        const byName = name === null ? null : matchBoundaryName(boundaryName, name);
+        if (!byName || name === null) continue;
+        ids.add(node.id);
+        matched.push({ repoKey, node, name, byName });
       }
       for (const edge of doc.edges) {
-        if (!BOUNDARY_RELATIONS.has(edge.kind) || !matched.has(edge.to)) continue;
+        if (!BOUNDARY_RELATIONS.has(edge.kind) || !ids.has(edge.to)) continue;
         hops.push({
           from: qualifyNodeId(repoKey, edge.from),
           to: qualifyNodeId(repoKey, edge.to),
@@ -223,6 +268,19 @@ export class GraphSet {
         });
       }
     }
+    const points: BoundaryPoint[] = matched.map((point) => {
+      const pairs = matched
+        .filter((other) => other.repoKey !== point.repoKey)
+        .map((other) => matchBoundaryNodes(point.node, other.node));
+      const ambiguous = point.byName === "AMBIGUOUS" || pairs.includes("AMBIGUOUS");
+      return {
+        id: qualifyNodeId(point.repoKey, point.node.id),
+        kind: point.node.kind,
+        boundaryName: point.name,
+        ...(point.node.owner ? { owner: point.node.owner } : {}),
+        provenance: ambiguous ? "AMBIGUOUS" : "INFERRED",
+      };
+    });
     return { boundaryName, envelopes, payload: { points, hops } };
   }
 

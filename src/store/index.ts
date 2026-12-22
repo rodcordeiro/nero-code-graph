@@ -12,6 +12,7 @@ export {
   DualGraphStore,
   KnowledgeMirrorStore,
   MANIFEST_KIND,
+  manifestBoundaryNames,
   type CodeGraphManifest,
   type KnowledgeMirrorStoreOptions,
 } from "./knowledge-mirror-store.js";

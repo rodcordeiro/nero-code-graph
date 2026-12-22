@@ -13,6 +13,8 @@ Disclosed from [SKILL.md](SKILL.md). Single source for tool shapes and env.
 | `cg_get_node` | One **Node** by id | No |
 | `cg_get_neighbors` | 1-hop **Edges** (`direction`, `relationFilter`, `provenanceFilter`, `attributeFilter`, `testCodeFilter`) | No |
 | `cg_shortest_path` | Shortest path `sourceId` → `targetId`; `direction` `outgoing` (default, directed) or `both` (walks edges in either sense, hops keep the stored `from`/`to`), optional `relationFilter`; `acrossGraphSet: true` walks the graph set (qualified ids `repoKey::nodeId`, `crosses_boundary` hops at matched queues/tables, `consumes`/`reads` walked point → method) | No |
+| `cg_list_graph_set` | Only with `NCG_GRAPH_SET`: `{ graphs: [{ repoKey, exists, stale, sourceFingerprint, extractorId, extractorVersion, schemaVersion }], indicators }` | No |
+| `cg_query_boundary` | Only with `NCG_GRAPH_SET`: `{ boundaryName, allowStale? }` → points and `publishes`/`consumes`/`reads`/`writes` hops in every graph, qualified ids, one envelope per graph | No |
 
 Shared query arg: `allowStale` (boolean). Required when `NCG_STRICT_FRESHNESS=true` and the graph is stale.
 
@@ -162,6 +164,48 @@ cg_get_neighbors({ nodeId: "column:CUPOM_ITEM.COD_CASADINHA_BIN", direction: "in
 
 Full parser rules and hypotheses: `.agents/references/contracts.md` (section "Dados").
 
+### Messaging and boundary points (C#, `dotnet-ast` >= 0.6.0)
+
+- `channel` node (queue/topic): id `channel:destino/nome`, or `channel:nome` when the code gives no
+  destination (vhost), lower case; `boundaryName` = id without `channel:`. No owning file; `location`
+  is the first evidence. `table` nodes carry `boundaryName` = `NOME` (upper case, owner apart).
+- `publishes` / `consumes` method → `channel`: **always `INFERRED`**, evidence at the call line.
+  Recognized by method name on a receiver call: `PublishAsync`, `PublishBatchAsync`, `ConsumeAsync`,
+  `ConsumeBatchAsync` (GrupoSonda.Framework), `BasicPublish[Async]` (routing key), `BasicConsume[Async]`.
+- Queue name: literal or local constant (also `Consts.Queue` of another local class) resolved to a
+  literal; destination from `ForVHost(...)` read the same way. Otherwise no node, counted in
+  `unresolvedChannels` (`configuration`, `parameter`, `expression`).
+- The consumer's method-group callback is reached through `dispatches` (spec 002 slice 8).
+
+```text
+// Who publishes / consumes a queue in this checkout
+cg_get_neighbors({ nodeId: "channel:intranet/cupom_legado_in", direction: "incoming", relationFilter: ["publishes", "consumes"] })
+```
+
+### Graph set (`NCG_GRAPH_SET`, ADR-0007)
+
+The operator declares `[{ "repoKey": "...", "root": "..." }]`; every root goes through the allowlist.
+Each checkout keeps its own artifact and freshness (rebuild each one in its own session or with
+`cg_generate_graph`). Responses carry `repoKey` and relative evidence only, never a root path.
+
+- Ids are qualified `repoKey::nodeId`; one envelope per graph (`repoKey`, `exists`, `stale`, extractor).
+- **Match** of boundary points between graphs (computed per query, never persisted, never `links:`):
+  same full name → `INFERRED`; queue destination or table owner on one side only → `AMBIGUOUS`;
+  different explicit owners → no match. Case-insensitive.
+- `cg_query_boundary`: point provenance follows the same match (a point that matches another graph's
+  point as `AMBIGUOUS` is `AMBIGUOUS`).
+- `cg_shortest_path` + `acrossGraphSet: true`: `crosses_boundary` hops (`boundaryName`, provenance);
+  with `direction: "outgoing"`, `consumes`/`reads` are walked point → method (data flow).
+- `cg_list_graph_set` → `indicators` (information, not errors — the other side may be outside the set):
+  `publishedWithoutConsumer`, `consumedWithoutPublisher`, `writtenWithoutReader`, each `{ id, boundaryName }`.
+- Strict freshness refuses the set (`graph_stale`, `staleRepoKeys`) when any graph is stale or missing,
+  unless `allowStale`. The listing never refuses.
+
+```text
+cg_query_boundary({ boundaryName: "ZPOS_ITEM" })
+cg_shortest_path({ sourceId: "cupom::method:src/Carga.cs#Publicar", targetId: "legado::method:src/Json.cs#Montar", acrossGraphSet: true })
+```
+
 ### Quality block (`cg_graph_status`)
 
 `quality` appears once a graph exists. Read it before trusting "no callers":
@@ -189,6 +233,9 @@ Full parser rules and hypotheses: `.agents/references/contracts.md` (section "Da
   Only counted when a local property with that name exists (except `noLocalCandidate`).
 - `unparsedSql.{dynamic, unsupportedStatement, parseError}` (C# >= 0.5.0): Dapper command texts
   without edges, each with `count` and up to 10 calling method ids. High `dynamic` = lineage gaps.
+- `unresolvedChannels.{configuration, parameter, expression}` (C# >= 0.6.0): publish/consume calls
+  without a `channel` node, each with `count` and up to 10 calling method ids. High `configuration` =
+  queue names from appsettings; the map is missing those producers/consumers.
 
 Fields filled by the extractor are absent for TypeScript and PHP graphs (not measured).
 The reason criteria are hypotheses; see `.agents/references/contracts.md`.
@@ -196,7 +243,7 @@ The reason criteria are hypotheses; see `.agents/references/contracts.md`.
 ### Extractor resolution limits and upgrades
 
 Rebuild artifacts created by older extractor versions or `schemaVersion` 1 (current: `dotnet-ast`
-0.5.0, `typescript-ast` 0.2.0, `php-ast` 0.1.1, `schemaVersion` 2). Extractor ID/version drift marks the artifact stale even when the
+0.6.0, `typescript-ast` 0.2.0, `php-ast` 0.1.1, `schemaVersion` 2). Extractor ID/version drift marks the artifact stale even when the
 consumer's source fingerprint is unchanged. Strict freshness refuses it until
 rebuild (unless `allowStale` is explicitly requested).
 
@@ -230,7 +277,7 @@ Freshness records the sources and extractor, not completeness of language covera
 | Mode | What |
 | --- | --- |
 | **project_artifact** (default) | `<bound>/.nero-code-graph/graph.json` |
-| **knowledge_mirror** (optional dual-write) | **Manifest** under `NCG_KNOWLEDGE_ROOT`; **opaque blob** under `NCG_MIRROR_BLOB_ROOT` (outside KR) |
+| **knowledge_mirror** (optional dual-write) | **Manifest** under `NCG_KNOWLEDGE_ROOT` (optional `boundaryNames: { channels, tables }`, names only); **opaque blob** under `NCG_MIRROR_BLOB_ROOT` (outside KR) |
 
 ## Env (MCP process)
 
@@ -264,3 +311,5 @@ Smoke: generate → status → neighbors on a known method id.
 | `invalid_query_limit` | Core query limit outside integer 1–100; MCP also validates the argument |
 | `invalid_query_cursor` | Malformed cursor, different question, or changed/rebuilt artifact; restart query |
 | `extractor_unknown:<id>` | `NCG_EXTRACTOR` set to an unsupported value |
+| `graph_set_not_configured` | Graph-set tool or `acrossGraphSet` without `NCG_GRAPH_SET` |
+| `graph_stale` + `staleRepoKeys` | Graph set under strict freshness: those graphs are stale or missing |

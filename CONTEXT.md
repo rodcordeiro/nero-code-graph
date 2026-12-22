@@ -17,7 +17,7 @@ This pack builds a **code graph** from a project checkout. Agents use the MCP to
 | **GraphStore** | Adapter that reads/writes a `GraphDocument`. |
 | **project_artifact** | Graph file in the analyzed checkout (default `.nero-code-graph/`). |
 | **knowledge_mirror** | Optional copy under the Nero Knowledge Repo. |
-| **Manifest** | Small metadata note (fingerprint, built time, primary location). |
+| **Manifest** | Small metadata note (fingerprint, built time, primary location; optionally the graph's boundary names). Never nodes, edges, matches or `links:` (Q13). |
 | **Opaque blob** | Full graph file (JSON bytes). Not a Nero operational note. **Not** committed to Knowledge Repo git (Q13). |
 | **Bound root** | Allowlisted checkout root for read/rebuild. |
 | **Pilot** | First real checkout used to prove “who calls X?”. |
@@ -26,11 +26,15 @@ This pack builds a **code graph** from a project checkout. Agents use the MCP to
 
 | Term | Meaning |
 | --- | --- |
-| **Node** | `file`, `class`, or `method` in the checkout; since `schemaVersion` 2 (ADR-0006) also the **data nodes** `property`, `table` and `column`. Interfaces, records and structs are `class` nodes; top-level functions are `method` nodes contained by their file (ADR-0003). |
+| **Node** | `file`, `class`, or `method` in the checkout; since `schemaVersion` 2 (ADR-0006) also the **data nodes** `property`, `table` and `column`, and (ADR-0007, additive) `channel`. Interfaces, records and structs are `class` nodes; top-level functions are `method` nodes contained by their file (ADR-0003). |
 | **Property** | Node for a property declared in a local type (auto, with body or `init`), contained by its class. Id `property:path#Class.Property`. Fields are not properties. |
 | **Data node** | A `property`, `table` or `column` node: what the graph follows to answer "who reads or writes this value". Only `dotnet-ast` ≥ 0.5.0 produces them. |
 | **Table** | Database table or view seen in Dapper SQL or an EF `ToTable`. Id `table:NAME`, upper case, without owner; `owner` and `objectType` (`view` for `VW_*`) are optional attributes. Same name with different owners collapses (hypothesis). |
 | **Column** | Database column seen in SQL or an EF `HasColumnName`, contained by its table. Id `column:TABLE.COLUMN`. The EF naming convention is never inferred. |
+| **Channel** | Queue or topic a method publishes to or consumes from. Id `channel:destino/nome`, or `channel:nome` when the code gives no destination (vhost), lower case. No owning file. Only `dotnet-ast` ≥ 0.6.0 produces them. _Avoid_: queue node, topic node. |
+| **Boundary point** | A node another checkout can also reference: a `channel` or a `table`. Graphs of a set meet only at boundary points. |
+| **Boundary name** | Normalized name of a boundary point (`boundaryName`): `destino/nome` (lower case) for a channel, `NOME` (upper case, owner apart) for a table — the id without the `kind:` prefix. What graphs are matched by and what the Manifest may list. |
+| **Graph set** | Checkouts the host queries together, declared by the operator in `NCG_GRAPH_SET` (`repoKey` + root, each in the allowlist). Each keeps its own artifact, freshness and bound root; ids in set responses are qualified `repoKey::nodeId`. Nothing derived from the set is persisted. |
 | **Edge** | Directed relation between two nodes, with provenance and, when known, evidence. |
 | **Provenance** | `EXTRACTED` (resolved structure), `INFERRED` (likely relation), `AMBIGUOUS` (candidate). |
 | **Evidence** | File and line of the code that justifies an edge — for calls, the call site, not the declaration. |
@@ -48,6 +52,9 @@ This pack builds a **code graph** from a project checkout. Agents use the MCP to
 | **reads** | A method reads a property (typed receiver) or a table/column (Dapper SQL). Direction: method → data node. SQL edges are always `INFERRED`. |
 | **writes** | A method writes a property (left side of an assignment, object initializer member; compound assignment is read + write) or a table/column (`INSERT`/`UPDATE`/`DELETE`/`MERGE`). Direction: method → data node. |
 | **maps_to** | A class maps to a table and a property to a column (EF Core, `EXTRACTED`), or a SQL column projected by alias maps to the same-name property of the `Query<T>` type (`INFERRED`). |
+| **publishes** | A method publishes to a channel (a call to a known publish API with a resolved queue name). Direction: method → channel. Always `INFERRED`. |
+| **consumes** | A method registers consumption of a channel (a call to a known consume API). Direction: method → channel; a set path walks it channel → method. Always `INFERRED`. |
+| **crosses_boundary** | Response-only hop between matched boundary points of two graphs of a set, with the boundary name and the match provenance: `INFERRED` (same full name) or `AMBIGUOUS` (destination or owner on one side only). Not an edge kind, never persisted, never `links:`. _Avoid_: cross-repo edge. |
 | **Candidate link** | An `INFERRED` or `AMBIGUOUS` edge: plausible, but not proven by the extractor. |
 
 ### C# shapes the extractor recognizes
@@ -69,8 +76,10 @@ This pack builds a **code graph** from a project checkout. Agents use the MCP to
 
 | Term | Meaning |
 | --- | --- |
-| **Quality block** | Optional `quality` part of the graph status (`dotnet-ast` ≥ 0.5.0 fills every field) that says how far to trust the graph: ambiguity ratio, unresolved bases, calls, type uses and property accesses by reason, unparsed SQL, namespace imports no longer emitted, ports without implementation, candidate links emitted, methods without calls by reason, production methods without test path. Absent field = not measured. |
+| **Quality block** | Optional `quality` part of the graph status (`dotnet-ast` ≥ 0.6.0 fills every field) that says how far to trust the graph: ambiguity ratio, unresolved bases, calls, type uses and property accesses by reason, unparsed SQL, unresolved channels, namespace imports no longer emitted, ports without implementation, candidate links emitted, methods without calls by reason, production methods without test path. Absent field = not measured. |
 | **Unparsed SQL** | Dapper command text that produced no `reads`/`writes`: `dynamic` (concatenated, interpolated, `StringBuilder`), `unsupportedStatement` (not DML), `parseError`. Field `unparsedSql`, a known gap in lineage. |
+| **Unresolved channel** | A publish/consume call whose queue name is not resolved to a literal: `configuration`, `parameter` or `expression`. No `channel` node; field `unresolvedChannels`. |
+| **Set indicators** | Informational lists in the graph-set listing: queues published without consumer, consumed without publisher, tables written without reader anywhere in the set (matched points count). Not errors: the other side may be outside the set. |
 | **Unresolved property access** | A property access without `reads`/`writes`: `untypedReceiver`, `externalType` (both only when a local property has that name) or `noLocalCandidate`. Field `unresolvedPropertyAccesses`; criteria are a hypothesis. |
 | **Unresolved call reason** | Why a call site produced no `calls` edge: `externalType` (receiver type outside the checkout), `untypedReceiver` (receiver type unknown), `noLocalCandidate` (local type without the method), `discardedIncompatible` (every homonym failed the applicability filter). Criteria are a hypothesis; external APIs inflate `externalType`. |
 | **Applicability filter** | Drops name-only candidates of an unresolved receiver whose arity, generic arguments or literal argument types cannot fit the call. |
@@ -85,6 +94,7 @@ This pack builds a **code graph** from a project checkout. Agents use the MCP to
 - Structural questions → this MCP (`cg_*`).
 - Operational knowledge (decisions, rules) → Nero Knowledge MCP.
 - Do not turn code-graph edges into Nero `links:`.
+- Integration identity, owner and agreed contract → Nero Knowledge; the code-graph only extracts and matches boundary names (hypothesis, ADR-0007).
 
 ## Decisions and specs
 

@@ -57,10 +57,14 @@ export class CodeGraphMcpHost {
     ];
   }
 
-  /** Lists the graphs of the set (repoKey, existence, freshness, fingerprint, extractor version). */
+  /**
+   * Lists the graphs of the set (repoKey, existence, freshness, fingerprint, extractor version) and
+   * the informational set indicators (queues without consumer/publisher, tables without reader).
+   */
   async cg_list_graph_set() {
     if (!this.graphSet) return errorResult("graph_set_not_configured");
-    return jsonResult({ graphs: await this.graphSet.list() });
+    const [graphs, indicators] = await Promise.all([this.graphSet.list(), this.graphSet.indicators()]);
+    return jsonResult({ graphs, indicators });
   }
 
   /**

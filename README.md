@@ -20,7 +20,7 @@ MVP Iteration 1 entregue. Host resolve o `Extractor` por sinais do bound root + 
 NCG_ENABLE_MUTATIONS=true NCG_BOUND_ROOT=<checkout> npm run mcp
 ```
 
-Tools: `cg_generate_graph`, `cg_graph_status`, `cg_list_graphs`, `cg_query_graph`, `cg_get_node`, `cg_get_neighbors`, `cg_shortest_path`.
+Tools: `cg_generate_graph`, `cg_graph_status`, `cg_list_graphs`, `cg_query_graph`, `cg_get_node`, `cg_get_neighbors`, `cg_shortest_path`. Com `NCG_GRAPH_SET` (conjunto de grafos): `cg_list_graph_set`, `cg_query_boundary` e `cg_shortest_path` com `acrossGraphSet`.
 
 Override de linguagem: `NCG_EXTRACTOR=fixture|typescript|php|dotnet`. Sem override, sinais do checkout (`package.json` / `tsconfig` / `.ts*`, `composer.json` / `.php`, `*.csproj` / `*.sln` / `.cs`).
 
@@ -31,6 +31,7 @@ Override de linguagem: `NCG_EXTRACTOR=fixture|typescript|php|dotnet`. Sem overri
 - `cg_graph_status` traz um bloco `quality`: taxa de `AMBIGUOUS`, bases, chamadas e usos de tipo não resolvidos por motivo, portas sem implementação, métodos sem chamada por motivo e métodos de produção sem caminho de teste ([garantias](.agents/references/contracts.md))  
 - No .NET, nós `class`/`method` trazem `attributes` e `testCode`; `cg_query_graph` e `cg_get_neighbors` filtram por atributo e por código de teste  
 - No .NET, `reads`/`writes` (método → propriedade, tabela ou coluna) e `maps_to` (EF Core e alias de SQL) seguem um dado; `cg_shortest_path` com `direction: "both"` reconstrói a linhagem coluna → coluna. Arestas vindas de SQL são sempre `INFERRED`  
+- No .NET, `publishes`/`consumes` (método → nó `channel`, sempre `INFERRED`); filas e tabelas são pontos de fronteira, casados por nome entre os checkouts de um conjunto de grafos ([ADR-0007](docs/ADRs/0007-ponto-de-fronteira-e-conjunto-de-grafos.md))  
 - Proveniência: `EXTRACTED` / `INFERRED` / `AMBIGUOUS`
 - Perguntas estruturais → `cg_*`; ops/decisões → Nero Knowledge (`nero_*`)
 
@@ -56,6 +57,15 @@ e pelo SQL do Dapper (`INFERRED`); `maps_to` pelo EF Core (`EXTRACTED`) e por al
 os indicadores `unresolvedPropertyAccesses` e `unparsedSql`; e `cg_shortest_path` com `direction` e
 `relationFilter` ([spec 004](docs/specs/004.dotnet-dados-propriedades-e-persistencia.md)). Todo artefato v1,
 dos três extratores, aparece stale até o rebuild; ids de file/class/method não mudam.
+`dotnet-ast` 0.6.0 acrescenta ao v2, como tipos aditivos ([ADR-0007](docs/ADRs/0007-ponto-de-fronteira-e-conjunto-de-grafos.md)),
+o nó `channel` e as relações `publishes`/`consumes` (sempre `INFERRED`, lista configurável de APIs do
+GrupoSonda.Framework e do RabbitMQ), `boundaryName` em `channel` e `table` e o indicador `unresolvedChannels`.
+O host ganha o **conjunto de grafos** (`NCG_GRAPH_SET`): `cg_list_graph_set` (com indicadores de fila sem
+consumidor/produtor e tabela sem leitor), `cg_query_boundary` e `cg_shortest_path` com `acrossGraphSet`
+(hops `crosses_boundary`, ids `repoKey::nodeId`, envelope por grafo). O casamento entre grafos é calculado
+na consulta e nunca é gravado; o Manifest do Knowledge Repo pode listar os nomes de fronteira, sem arestas
+([spec 005](docs/specs/005.mensageria-e-fronteira-entre-repositorios.md)). Todo artefato .NET anterior aparece
+stale até o rebuild; TypeScript e PHP não mudam.
 Artefatos de versões anteriores aparecem stale até o `cg_generate_graph`.
 
 `cg_query_graph` retorna páginas de até 25 nós e 25 arestas por padrão
