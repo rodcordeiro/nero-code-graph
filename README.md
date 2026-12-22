@@ -26,10 +26,11 @@ Override de linguagem: `NCG_EXTRACTOR=fixture|typescript|php|dotnet`. Sem overri
 
 ## Escopo
 
-- Nós: file / class / method  
+- Nós: file / class / method; no .NET também `property`, `table` e `column` (`schemaVersion` 2, [ADR-0006](docs/ADRs/0006-schema-v2-nos-de-dados.md))  
 - Arestas: imports e calls **import-reachable**; no .NET também `inherits`, `implements` e `dispatches` (interface → implementação, request → handler e method group; nunca `EXTRACTED`, [ADR-0002](docs/ADRs/0002-ligacoes-candidatas-entre-abstracoes.md))  
 - `cg_graph_status` traz um bloco `quality`: taxa de `AMBIGUOUS`, bases, chamadas e usos de tipo não resolvidos por motivo, portas sem implementação, métodos sem chamada por motivo e métodos de produção sem caminho de teste ([garantias](.agents/references/contracts.md))  
 - No .NET, nós `class`/`method` trazem `attributes` e `testCode`; `cg_query_graph` e `cg_get_neighbors` filtram por atributo e por código de teste  
+- No .NET, `reads`/`writes` (método → propriedade, tabela ou coluna) e `maps_to` (EF Core e alias de SQL) seguem um dado; `cg_shortest_path` com `direction: "both"` reconstrói a linhagem coluna → coluna. Arestas vindas de SQL são sempre `INFERRED`  
 - Proveniência: `EXTRACTED` / `INFERRED` / `AMBIGUOUS`
 - Perguntas estruturais → `cg_*`; ops/decisões → Nero Knowledge (`nero_*`)
 
@@ -49,6 +50,12 @@ arquivo só aos arquivos que declaram os tipos locais que ele usa (`EXTRACTED` o
 ([ADR-0005](docs/ADRs/0005-imports-dotnet-por-uso-de-tipo.md)). Também acrescenta atributos
 e marca de código de teste nos nós, os filtros `attributeFilter`/`testCodeFilter` e os
 indicadores de imports e de métodos sem caminho de teste ([spec 003](docs/specs/003.dotnet-atributos-e-imports-por-uso.md)).
+`dotnet-ast` 0.5.0 publica o **`schemaVersion` 2** ([ADR-0006](docs/ADRs/0006-schema-v2-nos-de-dados.md)):
+nós `property`, `table` e `column`; `reads`/`writes` por acesso tipado a propriedade (`EXTRACTED`/`AMBIGUOUS`)
+e pelo SQL do Dapper (`INFERRED`); `maps_to` pelo EF Core (`EXTRACTED`) e por alias de SQL (`INFERRED`);
+os indicadores `unresolvedPropertyAccesses` e `unparsedSql`; e `cg_shortest_path` com `direction` e
+`relationFilter` ([spec 004](docs/specs/004.dotnet-dados-propriedades-e-persistencia.md)). Todo artefato v1,
+dos três extratores, aparece stale até o rebuild; ids de file/class/method não mudam.
 Artefatos de versões anteriores aparecem stale até o `cg_generate_graph`.
 
 `cg_query_graph` retorna páginas de até 25 nós e 25 arestas por padrão

@@ -42,7 +42,7 @@ responses are now paginated even when `limit` is omitted.
 ### Neighbors filters
 
 - `direction`: `outgoing` \| `incoming` \| `both`
-- `relationFilter`: `imports` \| `imports_from` \| `calls` \| `contains` \| `method` \| `inherits` \| `implements` \| `dispatches`
+- `relationFilter`: `imports` \| `imports_from` \| `calls` \| `contains` \| `method` \| `inherits` \| `implements` \| `dispatches` \| `reads` \| `writes` \| `maps_to`
 - `provenanceFilter`: `EXTRACTED` \| `INFERRED` \| `AMBIGUOUS`
 - `attributeFilter` (also on `cg_query_graph`): `{ name, present?, argument? }[]`, all conditions
   must hold. `name` is normalized (`SwaggerOperationAttribute` = `SwaggerOperation`);
@@ -130,6 +130,33 @@ Class neighbors without that filter can include these structural membership edge
 - `methodsWithoutCalls.entrypoint` also counts methods with HTTP attributes (`HttpGet`...,
   `Route`) or `[Task]` on the method itself.
 
+### Data: properties, tables and columns (C#, `dotnet-ast` >= 0.5.0, `schemaVersion` 2)
+
+- New node kinds: `property` (`property:path#Class.Prop`, contained by the class, optional
+  `declaredType`), `table` (`table:NAME`, upper case, no owner; optional `owner`, `objectType: "view"`
+  for `VW_*`) and `column` (`column:TABLE.COL`, contained by the table; optional `columnType`).
+  Ids of `file`/`class`/`method` did not change.
+- `reads` / `writes` method → property: `EXTRACTED` with a typed local receiver and one target,
+  `AMBIGUOUS` (at most one candidate) for an untyped receiver, nothing for an external type.
+  Object initializer members are writes; `+=`/`??=` are read + write; lambda accesses belong to
+  the containing method.
+- `reads` / `writes` method → table/column from Dapper SQL (literal, verbatim, raw or a local
+  constant resolved to a literal): **always `INFERRED`**. `maps_to` column → property from a SQL
+  alias projected into a local `Query<T>`: `INFERRED` (case-insensitive name match).
+- `maps_to` class → table (`ToTable`) and property → column (`HasColumnName`) from EF Core
+  configurations: `EXTRACTED` only with one local type and a literal name; no convention columns.
+- `provenanceFilter: ["EXTRACTED"]` drops every SQL edge: typed property accesses and EF mappings stay.
+- Dynamic SQL (concatenated, interpolated, `StringBuilder`) produces no edge; see `unparsedSql`.
+
+```text
+// Who writes a property
+cg_get_neighbors({ nodeId: "property:src/Domain/CupomPagamento.cs#CupomPagamento.Bin", direction: "incoming", relationFilter: ["writes"] })
+// Who touches a column (SQL candidates + EF mapping)
+cg_get_neighbors({ nodeId: "column:CUPOM_ITEM.COD_CASADINHA_BIN", direction: "incoming", relationFilter: ["reads", "writes", "maps_to"] })
+```
+
+Full parser rules and hypotheses: `.agents/references/contracts.md` (section "Dados").
+
 ### Quality block (`cg_graph_status`)
 
 `quality` appears once a graph exists. Read it before trusting "no callers":
@@ -152,14 +179,19 @@ Class neighbors without that filter can include these structural membership edge
 - `productionMethodsWithoutTestPath` (`count`, `depth`, up to 10 `sampleIds`): production methods
   no test method reaches over `calls`/`dispatches` within `depth` hops. Structural reach, not
   execution coverage.
+- `unresolvedPropertyAccesses.{untypedReceiver, externalType, noLocalCandidate}` (C# >= 0.5.0):
+  property accesses without `reads`/`writes`, each with `count` and up to 10 accessing method ids.
+  Only counted when a local property with that name exists (except `noLocalCandidate`).
+- `unparsedSql.{dynamic, unsupportedStatement, parseError}` (C# >= 0.5.0): Dapper command texts
+  without edges, each with `count` and up to 10 calling method ids. High `dynamic` = lineage gaps.
 
 Fields filled by the extractor are absent for TypeScript and PHP graphs (not measured).
 The reason criteria are hypotheses; see `.agents/references/contracts.md`.
 
 ### Extractor resolution limits and upgrades
 
-Rebuild artifacts created by older extractor versions (current: `dotnet-ast`
-0.4.0, `typescript-ast` 0.2.0). Extractor ID/version drift marks the artifact stale even when the
+Rebuild artifacts created by older extractor versions or `schemaVersion` 1 (current: `dotnet-ast`
+0.5.0, `typescript-ast` 0.2.0, `php-ast` 0.1.1, `schemaVersion` 2). Extractor ID/version drift marks the artifact stale even when the
 consumer's source fingerprint is unchanged. Strict freshness refuses it until
 rebuild (unless `allowStale` is explicitly requested).
 

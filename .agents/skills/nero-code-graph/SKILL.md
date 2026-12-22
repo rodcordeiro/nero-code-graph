@@ -8,7 +8,7 @@ description: >-
 
 # nero-code-graph
 
-Optional **Pack** for nero-core. Server `nero-code-graph` exposes `cg_*` tools over a **CodeGraph**: rebuild and query a **GraphDocument** (file / class / method **Nodes**, `imports` / `calls` **Edges** with **Provenance**).
+Optional **Pack** for nero-core. Server `nero-code-graph` exposes `cg_*` tools over a **CodeGraph**: rebuild and query a **GraphDocument** (file / class / method **Nodes**, `imports` / `calls` **Edges** with **Provenance**; in C# since `schemaVersion` 2 also property / table / column nodes with `reads` / `writes` / `maps_to`).
 
 ## Complement to Nero
 
@@ -51,6 +51,7 @@ Completion: response has envelope + payload; prefer **EXTRACTED** hops with `fil
 | 1-hop callers/callees/imports | `cg_get_neighbors` |
 | Node by id (`kind:path#symbol`) | `cg_get_node` |
 | Directed path between two ids | `cg_shortest_path` |
+| Who reads / writes a property, table or column; column-to-column lineage (C#) | `cg_get_neighbors` with `relationFilter: ["reads", "writes", "maps_to"]`; `cg_shortest_path` with `direction: "both"` and the same filter |
 | Nodes with / without an attribute; production-only or test-only (C#) | `attributeFilter` / `testCodeFilter` on `cg_query_graph` / `cg_get_neighbors` |
 
 Node ids: `method:src/orders/OrderService.ts#PlaceOrder` (see contracts in the Pack checkout).
@@ -59,7 +60,7 @@ Node ids: `method:src/orders/OrderService.ts#PlaceOrder` (see contracts in the P
 
 Completion: every answer accounts for `stale`, `sourceFingerprint` / `gitCommit`, `backend`, and edge **Provenance**.
 
-- Treat **EXTRACTED** as citable structure.
+- Treat **EXTRACTED** as citable structure. Every SQL-derived edge is `INFERRED`: a candidate, not proof.
 - After edits to the checkout, rebuild before treating callers as current.
 
 ### 5. Hand off to Nero (optional)
