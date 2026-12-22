@@ -48,7 +48,7 @@ This pack builds a **code graph** from a project checkout. Agents use the MCP to
 | **calls** | A method invokes another at an evidenced call site. |
 | **inherits** | A class extends a local base class, or an interface extends a local interface. Direction: heir → base. _Avoid_: extends. |
 | **implements** | A class declares a local interface in its base list. Direction: implementer → interface. |
-| **dispatches** | Execution handed to code chosen elsewhere (DI container, mediator, external callback API): interface member → implementation, caller → request handler, registrar → method group. Never `EXTRACTED`. Direction: delivery point → executed code. _Avoid_: virtual call, binding. |
+| **dispatches** | Execution handed to code chosen elsewhere (DI container, mediator, external callback API): interface member → implementation, caller → request (or command) handler, registrar → method group. Never `EXTRACTED`. Direction: delivery point → executed code. _Avoid_: virtual call, binding. |
 | **reads** | A method reads a property (typed receiver) or a table/column (Dapper SQL). Direction: method → data node. SQL edges are always `INFERRED`. |
 | **writes** | A method writes a property (left side of an assignment, object initializer member; compound assignment is read + write) or a table/column (`INSERT`/`UPDATE`/`DELETE`/`MERGE`). Direction: method → data node. |
 | **maps_to** | A class maps to a table and a property to a column (EF Core, `EXTRACTED`), or a SQL column projected by alias maps to the same-name property of the `Query<T>` type (`INFERRED`). |
@@ -72,11 +72,19 @@ This pack builds a **code graph** from a project checkout. Agents use the MCP to
 | **Attribute** | A `[...]` annotation on a class or method, kept on that node as `attributes` with a bare `name` (no namespace, no `Attribute` suffix), the `originalName`, and arguments whose value is kept only when literal. A method never carries its class's attributes. |
 | **Test code** | Class or method marked `testCode`: its file belongs to the nearest `.csproj` that references xUnit, NUnit or MSTest, or the file has a method with a known test attribute. Unmarked nodes count as production. |
 
+### TypeScript shapes the extractor recognizes
+
+| Term | Meaning |
+| --- | --- |
+| **Command handler** | Local class that declares its own `execute` or `handle` and names the command as first generic argument of a base, or in a class decorator whose name ends in `Handler`. The TypeScript counterpart of the request handler. |
+| **Method group** | A method or function referenced without a call and handed over: argument, `m.bind(...)`, callback property or JSX attribute. |
+| **Declaration merging** | Interface and class (or two interfaces) with one name in one file: a single `class` node whose relations are never `EXTRACTED`. |
+
 ### Quality
 
 | Term | Meaning |
 | --- | --- |
-| **Quality block** | Optional `quality` part of the graph status (`dotnet-ast` ≥ 0.6.0 fills every field) that says how far to trust the graph: ambiguity ratio, unresolved bases, calls, type uses and property accesses by reason, unparsed SQL, unresolved channels, namespace imports no longer emitted, ports without implementation, candidate links emitted, methods without calls by reason, production methods without test path. Absent field = not measured. |
+| **Quality block** | Optional `quality` part of the graph status (`dotnet-ast` ≥ 0.6.0 fills every field; `typescript-ast` ≥ 0.3.0 those of bases, calls, ports, candidate links and methods without calls) that says how far to trust the graph: ambiguity ratio, unresolved bases, calls, type uses and property accesses by reason, unparsed SQL, unresolved channels, namespace imports no longer emitted, ports without implementation, candidate links emitted, methods without calls by reason, production methods without test path. Absent field = not measured. |
 | **Unparsed SQL** | Dapper command text that produced no `reads`/`writes`: `dynamic` (concatenated, interpolated, `StringBuilder`), `unsupportedStatement` (not DML), `parseError`. Field `unparsedSql`, a known gap in lineage. |
 | **Unresolved channel** | A publish/consume call whose queue name is not resolved to a literal: `configuration`, `parameter` or `expression`. No `channel` node; field `unresolvedChannels`. |
 | **Set indicators** | Informational lists in the graph-set listing: queues published without consumer, consumed without publisher, tables written without reader anywhere in the set (matched points count). Not errors: the other side may be outside the set. |
@@ -84,7 +92,7 @@ This pack builds a **code graph** from a project checkout. Agents use the MCP to
 | **Unresolved call reason** | Why a call site produced no `calls` edge: `externalType` (receiver type outside the checkout), `untypedReceiver` (receiver type unknown), `noLocalCandidate` (local type without the method), `discardedIncompatible` (every homonym failed the applicability filter). Criteria are a hypothesis; external APIs inflate `externalType`. |
 | **Applicability filter** | Drops name-only candidates of an unresolved receiver whose arity, generic arguments or literal argument types cannot fit the call. |
 | **Port without implementation** | Instance interface member with no outgoing `dispatches`: its adapter, if any, is outside the checkout. Field `interfaceMethodsWithoutImplementation` in `stats` and in the quality block. |
-| **Entrypoint** | Method expected to have no local caller: `Main`, a method carrying a known entrypoint attribute (test, ASP.NET Core HTTP, `Task`; extensible by extractor option), or an override whose member is not in the local base chain (external base or `object`). |
+| **Entrypoint** | Method expected to have no local caller: `Main`, a method carrying a known entrypoint attribute (test, ASP.NET Core HTTP, `Task`; extensible by extractor option), or an override whose member is not in the local base chain (external base or `object`). TypeScript: a route, messaging, scheduling or event decorator, a top-level `main` or `bootstrap`, or an override of an external base. |
 | **Implementation without inbound** | Method without calls that is reached through a contract the graph cannot see: explicit interface implementation, override of a local base member, or public instance method of a type with an unresolved base. |
 | **Production method without test path** | Method without the `testCode` mark that no test method reaches over `calls`/`dispatches` within the configured depth. Structural reach, not execution coverage. _Avoid_: untested (not proven). |
 | **Unexplained method** | Method without calls that fits no other reason: not an entrypoint, not an interface member without callers, not an implementation without inbound links. Candidate for dead code. _Avoid_: dead code (not proven). |

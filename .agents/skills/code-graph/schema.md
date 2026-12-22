@@ -30,7 +30,7 @@ Todo nó tem `id`, `kind`, `name` e `location { file, line, endLine? }` (arquivo
 | `table` | `table:<NOME>`, sem caminho, em maiúsculas, sem owner | `owner`, `objectType` (`table` \| `view`) |
 | `column` | `column:<TABELA>.<COLUNA>` | — |
 
-- **Colisão de ids de método:** o id não leva a classe, então sobrecargas e homônimos de classes diferentes no mesmo arquivo viram um nó só. Propriedades levam a classe e não colapsam.
+- **Colisão de ids de método:** o id não leva a classe, então sobrecargas e homônimos de classes diferentes no mesmo arquivo viram um nó só. No TypeScript, a sobrecarga é uma declaração só e não torna o nó ambíguo; interface e classe homônimas no mesmo arquivo colapsam. Propriedades levam a classe e não colapsam.
 - **Tabelas de owners diferentes** com o mesmo nome também viram um nó só. `location` de tabela e coluna aponta a primeira evidência no código.
 - Lambdas, delegates e funções locais não viram nós: as chamadas delas pertencem ao método que as contém. Campos (fields) não viram nós.
 
@@ -56,9 +56,9 @@ Toda aresta tem `from`, `to`, `kind`, `provenance` e, em geral, `evidence { file
 | `method` | classe → método declarado nela | `EXTRACTED` |
 | `calls` | método → método chamado | `EXTRACTED` com receptor e alvo resolvidos; `AMBIGUOUS` com homônimos candidatos |
 | `imports` | arquivo → arquivo. C#: o arquivo usa um tipo declarado no outro (um `using` sem uso não gera aresta). TS/PHP: import/include | `EXTRACTED`; `AMBIGUOUS` com homônimo em dois namespaces |
-| `inherits` | herdeiro → base local; interface → interface estendida (C#) | `EXTRACTED`; `AMBIGUOUS` se o id da base colapsa |
-| `implements` | classe → interface local (C#) | idem |
-| `dispatches` | método de interface → implementação; chamador → `Handle` do handler do request que ele envia; método que passa um method group → método referenciado (C#) | **nunca `EXTRACTED`**: `INFERRED` com um alvo, `AMBIGUOUS` com vários |
+| `inherits` | herdeiro → base local; interface → interface estendida (C#, TS) | `EXTRACTED`; `AMBIGUOUS` se o id da base colapsa |
+| `implements` | classe → interface local (C#, TS) | idem |
+| `dispatches` | método de interface → implementação; chamador → `Handle` (TS: `execute`/`handle`) do handler do request que ele envia; método que passa um method group → método referenciado (C#, TS) | **nunca `EXTRACTED`**: `INFERRED` com um alvo, `AMBIGUOUS` com vários |
 | `reads` / `writes` | método → propriedade, tabela ou coluna (C#) | propriedade: `EXTRACTED` com receptor tipado; SQL do Dapper: sempre `INFERRED` |
 | `maps_to` | classe → tabela; propriedade → coluna (C#) | EF Core (`ToTable`, `HasColumnName` com literal): `EXTRACTED`; alias de coluna no SQL: `INFERRED` |
 | `imports_from` | reservado; nenhum extrator atual emite | — |
@@ -72,14 +72,16 @@ Toda aresta tem `from`, `to`, `kind`, `provenance` e, em geral, `evidence { file
 | Extrator | Emite |
 | --- | --- |
 | `dotnet-ast` | todos os tipos acima, atributos, `testCode` e `stats` de qualidade |
-| `typescript-ast` | `file`, `class`, `method`; `contains`, `method`, `imports`, `calls` |
-| `php-ast` | idem TypeScript |
+| `typescript-ast` (≥ 0.3.0) | `file`, `class`, `method`; `contains`, `method`, `imports`, `calls`, `inherits`, `implements`, `dispatches`; parte do `stats` de qualidade |
+| `php-ast` | `file`, `class`, `method`; `contains`, `method`, `imports`, `calls` |
 
-Os três são varreduras sintáticas, não compiladores. Ficam sem resolução: aliases (`using X = ...`), extension methods, cadeias (`F(x).M()`, `?.`), delegates guardados em variável, `partial` espalhado em vários arquivos e mais de um namespace por arquivo. No TypeScript, aliases de path do `tsconfig` não são carregados.
+`dotnet-ast` e `php-ast` são varreduras sintáticas, não compiladores. Ficam sem resolução: aliases (`using X = ...`), extension methods, cadeias (`F(x).M()`, `?.`), delegates guardados em variável, `partial` espalhado em vários arquivos e mais de um namespace por arquivo.
+
+O `typescript-ast` resolve pelo checker do compilador, com o `tsconfig.json` da raiz (aliases inclusos; `references` e tsconfig aninhados não). Não viram nós: membros com nome string ou computado, funções dentro de `namespace` e métodos de objeto literal. Chamadas em construtor e no nível do módulo não têm origem, e por isso não geram aresta.
 
 ## `stats`
 
-`nodeCount` e `edgeCount` sempre existem. Os demais campos são do `dotnet-ast`; ausente = não medido. Leia-os antes de afirmar ausência.
+`nodeCount` e `edgeCount` sempre existem. O `dotnet-ast` preenche todos os demais; o `typescript-ast` ≥ 0.3.0, os cinco primeiros da tabela. Ausente = não medido. Leia-os antes de afirmar ausência.
 
 | Campo | Quando consultar |
 | --- | --- |

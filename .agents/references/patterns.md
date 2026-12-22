@@ -6,4 +6,4 @@ Observados no checkout:
 - **Extractor pluggable** — port `Extractor` + `resolveExtractor` por sinais / env
 - **Dual GraphStore** — project_artifact primary; knowledge_mirror opcional (Manifest only)
 - **Envelope de confiança** em generate/status/query (repoKey, stale, backend, extractor meta)
-- **Import-scoped calls** — sem homônimo frouxo cross-file
+- **Import-scoped calls** — candidatos de receptor não resolvido só em arquivos alcançáveis; sem homônimo frouxo cross-file

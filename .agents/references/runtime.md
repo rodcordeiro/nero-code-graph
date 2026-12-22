@@ -61,5 +61,5 @@ npx @modelcontextprotocol/inspector -e NCG_ENABLE_MUTATIONS=true -e NCG_BOUND_RO
 | --- | --- |
 | `npm run mcp` parado num terminal | Esperado: o stdio espera um cliente MCP |
 | `mutations_disabled` | A env não chegou ao processo **servidor** |
-| Vizinhos vazios num checkout real | Id de nó errado ou limite do extrator (calls com escopo de import) |
+| Vizinhos vazios num checkout real | Id de nó errado ou limite do extrator: veja `quality.unresolvedCalls` em `cg_graph_status` e os limites por linguagem em `contracts.md` |
 | Resposta só por grep com grafo fresco | Falha de roteamento: prefira `cg_*` |
