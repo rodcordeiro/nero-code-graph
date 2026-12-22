@@ -198,7 +198,22 @@ const scenarios: Scenario[] = [
   },
   { name: "base and interface lists become inherits and implements", pending: 36 },
   { name: "base call with an external base has no edge", pending: 36 },
-  { name: "candidate with incompatible arity is discarded", pending: 37 },
+  {
+    name: "candidate with incompatible arity is discarded",
+    sources: {
+      csharp: {
+        A: "namespace Arity; public class A { public void Run(int a, int b) {} }",
+        B: "namespace Arity; public class B { public void Run(int a, int b = 0) {} }",
+        Caller: "namespace Arity; public class Caller { public void Go(dynamic x) { x.Run(1); } }",
+      },
+      typescript: {
+        A: "export class A { Run(a: number, b: number) {} }",
+        B: "export class B { Run(a: number, b = 0) {} }",
+        Caller: "import { A } from './A.js'; import { B } from './B.js'; export class Caller { Go(x: any) { x.Run(1); } }",
+      },
+    },
+    expected: { "Caller#Go": ["B#Run AMBIGUOUS"] },
+  },
   { name: "interface member dispatches to its implementation", pending: 38 },
   { name: "command dispatches to its handler", pending: 38 },
   { name: "method group passed as a callback dispatches to the method", pending: 39 },

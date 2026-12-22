@@ -7,6 +7,7 @@ import { GraphDraft, type SourceUnit } from "./typescript/graph-draft.js";
 import { collectImports } from "./typescript/imports.js";
 import { collectNodes } from "./typescript/nodes.js";
 import { createBoundProgram, fingerprintTsSources, listTsFiles, rel } from "./typescript/program.js";
+import { UnresolvedCalls } from "./typescript/unresolved-calls.js";
 
 export { fingerprintTsSources } from "./typescript/program.js";
 
@@ -54,7 +55,8 @@ export class TypescriptAstExtractor implements Extractor {
       importedBy.set(unit, collectImports(unit, draft, root));
       collectNodes(unit, draft, checker);
     }
-    for (const unit of units) collectCalls(unit, draft, checker, importedBy.get(unit)!);
+    const unresolvedCalls = new UnresolvedCalls(checker, new Set(units.map((unit) => unit.sf)));
+    for (const unit of units) collectCalls(unit, draft, checker, importedBy.get(unit)!, unresolvedCalls);
 
     const { nodes, edges } = draft;
     return {
@@ -66,7 +68,11 @@ export class TypescriptAstExtractor implements Extractor {
       extractorVersion: this.version,
       nodes,
       edges,
-      stats: { nodeCount: nodes.length, edgeCount: edges.length },
+      stats: {
+        nodeCount: nodes.length,
+        edgeCount: edges.length,
+        unresolvedCalls: unresolvedCalls.counts,
+      },
     };
   }
 }

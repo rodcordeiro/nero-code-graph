@@ -1,13 +1,19 @@
 import ts from "typescript";
+import { isApplicable } from "./applicability.js";
 import { lineOf, type GraphDraft, type SourceUnit } from "./graph-draft.js";
 import { callerWithin, resolveMethod } from "./resolve.js";
+import { receiverOf, type CalledName, type UnresolvedCalls } from "./unresolved-calls.js";
 
-/** Adds the `calls` edges of the file: one per call site, never two identical ones. */
+/**
+ * Adds the `calls` edges of the file: one per call site, never two identical ones. A call inside a
+ * method that names its target but gets no edge is counted in `unresolved`.
+ */
 export function collectCalls(
   unit: SourceUnit,
   draft: GraphDraft,
   checker: ts.TypeChecker,
   imported: ReadonlySet<string>,
+  unresolved: UnresolvedCalls,
 ): void {
   const seen = new Set<string>();
   const addCall = (call: ts.CallExpression, from: string, to: string, confirmed: boolean) => {
@@ -19,31 +25,52 @@ export function collectCalls(
     draft.edges.push({ from, to, kind: "calls", provenance, evidence: { file: unit.file, line } });
   };
 
+  const visitCall = (call: ts.CallExpression, caller: string) => {
+    const callee = calleeOf(call);
+    const name = calledName(callee);
+    if (!name) {
+      // `x[key]()`: a member call whose target is unknown. `f()()` and the like name nothing.
+      if (ts.isElementAccessExpression(callee)) unresolved.counts.untypedReceiver++;
+      return;
+    }
+    const { resolved, ids, single } = resolveMethod(name, checker, draft);
+    const homonyms = resolved ? [] : candidates(name, draft, imported);
+    const targets = resolved ? ids : homonyms.filter((id) => isApplicable(call, id, draft, checker));
+    for (const id of targets) addCall(call, caller, id, single);
+    if (targets.length) return;
+    if (homonyms.length) unresolved.counts.discardedIncompatible++;
+    else unresolved.addWithoutCandidate(name);
+  };
+
   const visit = (node: ts.Node, outer: string | undefined) => {
     const caller = callerWithin(node, outer, draft);
-    const name = caller && ts.isCallExpression(node) ? calledName(node) : undefined;
-    if (caller && name) {
-      const { resolved, ids, single } = resolveMethod(name, checker, draft);
-      for (const id of resolved ? ids : candidates(name, draft, imported)) {
-        addCall(node as ts.CallExpression, caller, id, single);
-      }
-    }
+    if (caller && ts.isCallExpression(node)) visitCall(node, caller);
     ts.forEachChild(node, (child) => visit(child, caller));
   };
   visit(unit.sf, undefined);
 }
 
-/** `m` in `x.m()` and `m()`; other callee forms have no name to resolve. */
-function calledName(call: ts.CallExpression): ts.MemberName | undefined {
-  if (ts.isPropertyAccessExpression(call.expression)) return call.expression.name;
-  return ts.isIdentifier(call.expression) ? call.expression : undefined;
+/** Called expression, without parentheses and `!`. */
+function calleeOf(call: ts.CallExpression): ts.Expression {
+  let callee: ts.Expression = call.expression;
+  while (ts.isParenthesizedExpression(callee) || ts.isNonNullExpression(callee)) callee = callee.expression;
+  return callee;
+}
+
+/** `m` in `x.m()`, `x["m"]()` and `m()`; other callee forms have no name to resolve. */
+function calledName(callee: ts.Expression): CalledName | undefined {
+  if (ts.isPropertyAccessExpression(callee)) return callee.name;
+  if (ts.isElementAccessExpression(callee)) {
+    return ts.isStringLiteralLike(callee.argumentExpression) ? callee.argumentExpression : undefined;
+  }
+  return ts.isIdentifier(callee) ? callee : undefined;
 }
 
 /**
  * Methods an unresolved `x.m()` could reach: homonyms in the imported files. A bare `m()` or a
  * `#private` name cannot reach a member of another file, and `x.m()` cannot reach a free function.
  */
-function candidates(name: ts.MemberName, draft: GraphDraft, imported: ReadonlySet<string>): string[] {
-  if (!ts.isIdentifier(name) || !ts.isPropertyAccessExpression(name.parent)) return [];
+function candidates(name: CalledName, draft: GraphDraft, imported: ReadonlySet<string>): string[] {
+  if (ts.isPrivateIdentifier(name) || !receiverOf(name)) return [];
   return [...imported].flatMap((abs) => draft.memberNamed(abs, name.text) ?? []);
 }

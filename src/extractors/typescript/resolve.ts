@@ -11,14 +11,20 @@ export type MethodResolution = {
   single: boolean;
 };
 
+/** Symbol a name refers to, through import and re-export aliases; absent when the checker does not know it. */
+export function symbolOf(name: ts.Node, checker: ts.TypeChecker): ts.Symbol | undefined {
+  let symbol = checker.getSymbolAtLocation(name);
+  if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+  return symbol && !checker.isUnknownSymbol(symbol) ? symbol : undefined;
+}
+
 /**
  * Resolves a name to local `method` nodes through the checker, following import and re-export
  * aliases. Several declarations (union, intersection, merged interfaces) give several ids.
  */
 export function resolveMethod(name: ts.Node, checker: ts.TypeChecker, draft: GraphDraft): MethodResolution {
-  let symbol = checker.getSymbolAtLocation(name);
-  if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
-  if (!symbol || checker.isUnknownSymbol(symbol)) return { resolved: false, ids: [], single: false };
+  const symbol = symbolOf(name, checker);
+  if (!symbol) return { resolved: false, ids: [], single: false };
   const targets = new Set((symbol.declarations ?? []).map((declaration) => draft.methodIdOf(declaration)));
   const ids = [...targets].filter((id) => id !== undefined);
   return { resolved: true, ids, single: targets.size === 1 && ids.length === 1 };
