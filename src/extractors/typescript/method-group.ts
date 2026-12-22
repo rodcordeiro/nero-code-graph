@@ -1,8 +1,9 @@
 import ts from "typescript";
-import { inheritedMethods, isSuperMember } from "./calls.js";
+import { inheritedMethods } from "./calls.js";
 import { lineOf, type GraphDraft, type SourceUnit } from "./graph-draft.js";
 import type { Hierarchy } from "./hierarchy.js";
 import { callerWithin, resolveMethod } from "./resolve.js";
+import { receiverOf } from "./unresolved-calls.js";
 
 const ASSIGNMENTS: ReadonlySet<ts.SyntaxKind> = new Set([
   ts.SyntaxKind.EqualsToken,
@@ -29,7 +30,8 @@ export function collectMethodGroups(
     if (caller && name && !isAccessorRead(name, checker)) {
       const { ids, single } = resolveMethod(name, checker, draft);
       const line = lineOf(unit, node);
-      for (const to of isSuperMember(name) ? inheritedMethods(name, ids, draft, hierarchy) : ids) {
+      const isSuper = receiverOf(name)?.kind === ts.SyntaxKind.SuperKeyword;
+      for (const to of isSuper ? inheritedMethods(name, ids, draft, hierarchy) : ids) {
         const key = `${caller}|${to}|${line}`;
         if (seen.has(key)) continue;
         seen.add(key);

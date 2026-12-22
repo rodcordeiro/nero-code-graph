@@ -17,6 +17,10 @@ export function symbolAt(name: ts.Node, checker: ts.TypeChecker): ts.Symbol | un
   let symbol = ts.isShorthandPropertyAssignment(name.parent)
     ? checker.getShorthandAssignmentValueSymbol(name.parent)
     : checker.getSymbolAtLocation(name);
+  if (!symbol && ts.isStringLiteralLike(name) && ts.isElementAccessExpression(name.parent)) {
+    // The checker looks `x["m"]` up in the type of `x` as it is, `undefined` included.
+    symbol = checker.getTypeAtLocation(name.parent.expression).getNonNullableType().getProperty(name.text);
+  }
   if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
   return symbol && !checker.isUnknownSymbol(symbol) ? symbol : undefined;
 }

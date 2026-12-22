@@ -30,7 +30,7 @@ export function collectInterfaceDispatches(draft: GraphDraft, checker: ts.TypeCh
         const name = from && member.name && checker.getSymbolAtLocation(member.name)?.escapedName;
         if (!from || !name) continue;
         const targets = implementationsOf(name, declaration, draft, checker, hierarchy);
-        if (!targets.length || !isCompatible(symbol, port, member, name, checker)) continue;
+        if (!targets.length || !isCompatible(symbol, port, name, checker)) continue;
         for (const to of targets) {
           if (seen.has(`${from}|${to}`)) continue;
           seen.add(`${from}|${to}`);
@@ -132,13 +132,12 @@ function implementationsOf(
 
 /**
  * Whether the member of the class can stand for the interface member. The checker decides on the
- * instantiated types; when they are not known (type parameters of a generic base, `this`), the
- * required parameters must fit those of the interface.
+ * instantiated types; when they are not known (type parameters of a generic base), the required
+ * parameters must fit those of the interface.
  */
 function isCompatible(
   symbol: ts.Symbol,
   port: Port,
-  member: ts.TypeElement,
   name: ts.__String,
   checker: ts.TypeChecker,
 ): boolean {
@@ -146,7 +145,7 @@ function isCompatible(
   const expected = memberType(port.seenAs, name, checker);
   if (!implementation || !expected) return false;
   if (checker.isTypeAssignableTo(implementation, expected)) return true;
-  if (port.instantiated && !mentionsThisType(member)) return false;
+  if (port.instantiated) return false;
   const accepted = Math.max(...expected.getCallSignatures().map((signature) => parameterCounts(signature, checker).most));
   return implementation.getCallSignatures().some((signature) => parameterCounts(signature, checker).least <= accepted);
 }
@@ -154,10 +153,6 @@ function isCompatible(
 function memberType(owner: ts.Type, name: ts.__String, checker: ts.TypeChecker): ts.Type | undefined {
   const member = checker.getPropertyOfType(owner, ts.unescapeLeadingUnderscores(name));
   return member && checker.getTypeOfSymbol(member).getNonNullableType();
-}
-
-function mentionsThisType(node: ts.Node): boolean {
-  return ts.isThisTypeNode(node) || (ts.forEachChild(node, (child) => mentionsThisType(child) || undefined) ?? false);
 }
 
 /** Fewest and most arguments a signature takes. */

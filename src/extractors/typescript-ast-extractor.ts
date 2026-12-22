@@ -11,6 +11,7 @@ import { collectInterfaceDispatches, interfaceMethodsWithoutImplementation } fro
 import { collectMethodGroups } from "./typescript/method-group.js";
 import { collectNodes } from "./typescript/nodes.js";
 import { createBoundProgram, fingerprintTsSources, listTsFiles, rel } from "./typescript/program.js";
+import { UnresolvedCalls } from "./typescript/unresolved-calls.js";
 
 export { fingerprintTsSources } from "./typescript/program.js";
 
@@ -60,7 +61,8 @@ export class TypescriptAstExtractor implements Extractor {
     }
     const hierarchy = new Hierarchy(draft, checker);
     const unresolvedBases = collectHierarchy(draft, hierarchy);
-    for (const unit of units) collectCalls(unit, draft, checker, importedBy.get(unit)!, hierarchy);
+    const unresolvedCalls = new UnresolvedCalls(checker, new Set(units.map((unit) => unit.sf)));
+    for (const unit of units) collectCalls(unit, draft, checker, importedBy.get(unit)!, unresolvedCalls, hierarchy);
     for (const unit of units) collectMethodGroups(unit, draft, checker, hierarchy);
     collectInterfaceDispatches(draft, checker, hierarchy);
     const handlers = indexCommandHandlers(draft, checker);
@@ -79,6 +81,7 @@ export class TypescriptAstExtractor implements Extractor {
       stats: {
         nodeCount: nodes.length,
         edgeCount: edges.length,
+        unresolvedCalls: unresolvedCalls.counts,
         unresolvedBases,
         dispatchLinks: edges.filter((edge) => edge.kind === "dispatches").length,
         interfaceMethodsWithoutImplementation: interfaceMethodsWithoutImplementation(draft),
