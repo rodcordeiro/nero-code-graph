@@ -59,8 +59,12 @@ This pack builds a **code graph** from a project checkout. Agents use the MCP to
 
 | Term | Meaning |
 | --- | --- |
-| **Quality block** | Optional part of the graph status that says how far to trust the graph: ambiguity ratio, unresolved bases and calls by reason, ports without implementation, candidate links emitted, methods without calls by reason. |
-| **Entrypoint** | Method expected to have no local caller: `Main`, a test method marked by a known attribute, or an override of an unresolved base. |
+| **Quality block** | Optional `quality` part of the graph status (`dotnet-ast` ≥ 0.3.0 fills every field) that says how far to trust the graph: ambiguity ratio, unresolved bases and calls by reason, ports without implementation, candidate links emitted, methods without calls by reason. Absent field = not measured. |
+| **Unresolved call reason** | Why a call site produced no `calls` edge: `externalType` (receiver type outside the checkout), `untypedReceiver` (receiver type unknown), `noLocalCandidate` (local type without the method), `discardedIncompatible` (every homonym failed the applicability filter). Criteria are a hypothesis; external APIs inflate `externalType`. |
+| **Applicability filter** | Drops name-only candidates of an unresolved receiver whose arity, generic arguments or literal argument types cannot fit the call. |
+| **Port without implementation** | Instance interface member with no outgoing `dispatches`: its adapter, if any, is outside the checkout. |
+| **Entrypoint** | Method expected to have no local caller: `Main`, a test method marked by a known attribute, or an override whose member is not in the local base chain (external base or `object`). |
+| **Implementation without inbound** | Method without calls that is reached through a contract the graph cannot see: explicit interface implementation, override of a local base member, or public instance method of a type with an unresolved base. |
 | **Unexplained method** | Method without calls that fits no other reason: not an entrypoint, not an interface member without callers, not an implementation without inbound links. Candidate for dead code. _Avoid_: dead code (not proven). |
 
 ## Product boundary

@@ -7,7 +7,7 @@ Disclosed from [SKILL.md](SKILL.md). Single source for tool shapes and env.
 | Tool | Role | Mutation |
 | --- | --- | --- |
 | `cg_generate_graph` | Rebuild **GraphDocument** via **Extractor** → **GraphStore** | Yes — needs `NCG_ENABLE_MUTATIONS=true` |
-| `cg_graph_status` | exists, fingerprint, counts, `stale`, backend | No |
+| `cg_graph_status` | exists, fingerprint, counts, `stale`, backend, `quality` block | No |
 | `cg_list_graphs` | Known graphs for this process | No |
 | `cg_query_graph` | Keyword / NL-ish question → matched nodes + related hops | No |
 | `cg_get_node` | One **Node** by id | No |
@@ -67,30 +67,60 @@ does not aggregate the calls of its methods. First get the class's outgoing
 `method` edges, then query the resulting method IDs with the `calls` filter.
 Class neighbors without that filter can include these structural membership edges.
 
-### Hierarchy and interface dispatch (C#)
+### Hierarchy and dispatch (C#)
 
 - `inherits` (heir → base, interface → extended interface) and `implements`
   (class → interface) are `EXTRACTED` when the base resolves to one local type.
-- `dispatches` goes from an interface method to each local implementation and is
-  always `INFERRED`: the DI container's choice is not known. To find the adapters
-  behind a port: `cg_get_neighbors({ nodeId: <interface method>, direction: "outgoing",
-  relationFilter: ["dispatches"] })`. `cg_shortest_path` crosses `dispatches`, so a
-  path from a handler to a concrete repository can contain an inferred hop. Report
-  it as a candidate, not as proof of what runs.
-- `provenanceFilter: ["EXTRACTED"]` drops every `dispatches` link.
+- `dispatches` is never `EXTRACTED`. It covers three cases:
+  - interface method → each local implementation, always `INFERRED` (the DI
+    container's choice is not known);
+  - caller → `Handle` of the local handler of the request it passes as an argument
+    (`Send`, `SendAsync`, a base wrapper, a service-locator `var`: any receiver).
+    `INFERRED` with one handler, `AMBIGUOUS` with several. A handler is a local type
+    whose base list has the request as first generic argument and that declares `Handle`;
+  - method passing a method group (`ConsumeAsync(queue, Process)`, `this.M`, typed
+    `obj.M`, static `Type.M`, `event += Handler`) → the referenced method. `INFERRED`
+    with one target, `AMBIGUOUS` with overloads. Locals, parameters, fields, properties,
+    `nameof` and untyped receivers produce nothing.
+- To find the adapters behind a port: `cg_get_neighbors({ nodeId: <interface method>,
+  direction: "outgoing", relationFilter: ["dispatches"] })`. `cg_shortest_path` crosses
+  `dispatches`, so a path from a controller or task to a concrete repository can contain
+  inferred hops. Report them as candidates, not as proof of what runs.
+- `provenanceFilter: ["EXTRACTED"]` drops every `dispatches` link and keeps hierarchy
+  plus confirmed calls (including `new T().M()` and calls inside interpolated strings).
+
+### Quality block (`cg_graph_status`)
+
+`quality` appears once a graph exists. Read it before trusting "no callers":
+
+- `ambiguousCallPercent` (`ambiguousCalls` / `callEdges`): high values mean read the code.
+- `unresolvedBases`: base references outside the checkout or not resolvable.
+- `unresolvedCalls.{externalType, untypedReceiver, noLocalCandidate, discardedIncompatible}`:
+  call sites without a `calls` edge. External APIs inflate `externalType`; extractor gaps
+  show up mostly in `untypedReceiver`.
+- `interfaceMethodsWithoutDispatches` / `interfaceMethodsWithoutImplementation`: ports whose
+  adapter is outside the checkout.
+- `dispatchLinks`: how much of the graph depends on candidate links.
+- `methodsWithoutCalls.{entrypoint, interfaceMemberWithoutCallers, implementationWithoutInbound,
+  unexplained}`: each with `count` and up to 10 `sampleIds`. Only `unexplained` is a dead-code
+  candidate, and even that is not proven.
+
+Fields filled by the extractor are absent for TypeScript and PHP graphs (not measured).
+The reason criteria are hypotheses; see `.agents/references/contracts.md`.
 
 ### Extractor resolution limits and upgrades
 
 Rebuild artifacts created by older extractor versions (current: `dotnet-ast`
-0.2.0, `typescript-ast` 0.2.0). Extractor ID/version drift marks the artifact stale even when the
+0.3.0, `typescript-ast` 0.2.0). Extractor ID/version drift marks the artifact stale even when the
 consumer's source fingerprint is unchanged. Strict freshness refuses it until
 rebuild (unless `allowStale` is explicitly requested).
 
 - C#: immediate class/interface members become methods, including implicit-private,
   abstract and expression-bodied members. Lambdas, delegates and local functions
   do not become method nodes; their calls belong to the containing method.
+  Calls inside interpolation holes (regular, verbatim, raw) are regular calls.
 - C#: supported receiver sources include declared fields/parameters/locals,
-  `var x = new T()`, `new T(...).M()` directly on the created object,
+  `var x = new T()` / `new T { }`, `new T(...).M()` directly on the created object,
   `GetRequiredService<T>()` and known method return types.
   `Task<T>` / `ValueTask<T>` returns unwrap only when the initializer uses `await`.
   Interfaces are explicit destinations; implementations are reachable only through
@@ -98,7 +128,8 @@ rebuild (unless `allowStale` is explicitly requested).
 - C#: this remains a lightweight structural scan, not Roslyn. Aliases, nested or multi-file `partial` hierarchies,
   extension methods, complex expression chains and multiple namespaces per file
   do not have full semantic resolution. Unresolved receiver calls produce
-  `AMBIGUOUS` reachable candidates or are omitted. Canonical v1 IDs still collapse
+  `AMBIGUOUS` reachable candidates, filtered by arity, explicit generic arguments and
+  literal argument types, or are omitted. Canonical v1 IDs still collapse
   same-name methods within a file; such destination collisions stay ambiguous.
 - TypeScript: an overloaded method (signatures + implementation) is one node.
   Compiler-resolved indexed methods can be confirmed; unresolved

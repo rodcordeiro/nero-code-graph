@@ -1,11 +1,11 @@
 # Specs — ordem de implantação
 
-O prefixo `NNN.` dá a ordem de implantação recomendada: a menor spec pendente é a próxima a atacar. Uma spec nova entra com o próximo número livre. Para mudar a prioridade, renomeie os arquivos e atualize os links, que são relativos ao nome do arquivo.
+O prefixo `NNN.` dá a ordem de implantação recomendada: a menor spec pendente é a próxima a atacar (hoje, a 003). Uma spec nova entra com o próximo número livre. Para mudar a prioridade, renomeie os arquivos e atualize os links, que são relativos ao nome do arquivo.
 
 | # | Spec | Status | Depende de | Por que nesta posição |
 | --- | --- | --- | --- | --- |
 | 001 | [dotnet-chamadas-herdadas](001.dotnet-chamadas-herdadas.md) | implementado | — | Base da resolução por hierarquia; histórico. |
-| 002 | [dotnet-abstracoes-e-chamadas-indiretas](002.dotnet-abstracoes-e-chamadas-indiretas.md) | pendente (fatias 2, 3 e 6 entregues em `dotnet-ast` 0.2.0) | — | Já está em andamento. A fatia 1 (`stats` preservado + bloco de qualidade) é pré-requisito dos indicadores das specs 003, 004, 005 e 006, e a fatia 8 (method group) liga consumo a processamento na 005. Próximo passo: **fatia 1**. |
+| 002 | [dotnet-abstracoes-e-chamadas-indiretas](002.dotnet-abstracoes-e-chamadas-indiretas.md) | implementado (`dotnet-ast` 0.3.0; validação nos checkouts reais pendente) | — | Base das demais: indicadores de qualidade (fatia 1), pontos de entrada (fatia 9) e method group (fatia 8) já estão disponíveis. Resta só a validação manual no Cupom e no ConsumerLegado. |
 | 003 | [dotnet-atributos-e-imports-por-uso](003.dotnet-atributos-e-imports-por-uso.md) | pendente | 002 fatia 1 (indicadores) e fatia 9 (pontos de entrada) | Maior ganho por esforço: os `imports` por namespace são cerca de 85% das arestas do Cupom e não respondem "quem usa X". Continua no `schemaVersion` 1, então entra antes da troca de schema. |
 | 004 | [dotnet-dados-propriedades-e-persistencia](004.dotnet-dados-propriedades-e-persistencia.md) | pendente | ADR do `schemaVersion` 2; 002 fatia 1 (indicadores) | Alto valor (linhagem de dado na Casadinha BIN), mas é a mudança estrutural do contrato (v2) e precisa de ADR antes da primeira fatia. |
 | 005 | [mensageria-e-fronteira-entre-repositorios](005.mensageria-e-fronteira-entre-repositorios.md) | pendente | 004 (nós de tabela, mesma troca para v2); 002 fatia 8; ADR de fronteira | Usa as tabelas da 004 como ponto de fronteira, e a sua fatia 2 (`channel`) sai junto com a troca de schema. |

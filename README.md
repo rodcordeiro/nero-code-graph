@@ -27,7 +27,8 @@ Override de linguagem: `NCG_EXTRACTOR=fixture|typescript|php|dotnet`. Sem overri
 ## Escopo
 
 - Nós: file / class / method  
-- Arestas: imports e calls **import-reachable**; no .NET também `inherits`, `implements` e `dispatches` (interface → implementação, sempre `INFERRED`, [ADR-0002](docs/ADRs/0002-ligacoes-candidatas-entre-abstracoes.md))  
+- Arestas: imports e calls **import-reachable**; no .NET também `inherits`, `implements` e `dispatches` (interface → implementação, request → handler e method group; nunca `EXTRACTED`, [ADR-0002](docs/ADRs/0002-ligacoes-candidatas-entre-abstracoes.md))  
+- `cg_graph_status` traz um bloco `quality`: taxa de `AMBIGUOUS`, bases e chamadas não resolvidas por motivo, portas sem implementação e métodos sem chamada por motivo ([garantias](.agents/references/contracts.md))  
 - Proveniência: `EXTRACTED` / `INFERRED` / `AMBIGUOUS`
 - Perguntas estruturais → `cg_*`; ops/decisões → Nero Knowledge (`nero_*`)
 
@@ -38,8 +39,10 @@ expandidos por namespace são `INFERRED`. Limites por linguagem e navegação
 classe → método → chamadas estão em [tools.md](.agents/skills/nero-code-graph/tools.md).
 
 `dotnet-ast` 0.2.0 e `typescript-ast` 0.2.0 mudam o documento (hierarquia C#,
-`new T().M()`, sobrecarga TypeScript como nó único): artefatos anteriores aparecem
-stale até o `cg_generate_graph`.
+`new T().M()`, sobrecarga TypeScript como nó único). `dotnet-ast` 0.3.0 acrescenta
+request → handler, method group, chamadas em strings interpoladas, filtro de
+candidatos incompatíveis e os indicadores de qualidade ([spec 002](docs/specs/002.dotnet-abstracoes-e-chamadas-indiretas.md)).
+Artefatos de versões anteriores aparecem stale até o `cg_generate_graph`.
 
 `cg_query_graph` retorna páginas de até 25 nós e 25 arestas por padrão
 (`limit`: 1–100). Use `payload.page.nextCursor` com a mesma pergunta para
