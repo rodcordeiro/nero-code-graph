@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import { useDotnetGraph } from "./helpers/dotnet-graph.js";
 
 const graph = useDotnetGraph("dotnet-without-calls");
+const graphWithCustomEntrypoints = useDotnetGraph("dotnet-without-calls-custom", {
+  entrypointAttributes: ["Empresa.Jobs.AgendadoAttribute"],
+});
 
 async function quality(files: Record<string, string>) {
   const q = (await (await graph(files)).status()).quality;
@@ -96,5 +99,48 @@ public class Derivada : Base { public override void Rodar() {} public override s
     expect(ids(without?.implementationWithoutInbound)).toEqual(["method:Derivada.cs#Rodar"]);
     // An abstract member nobody calls is not an interface member: it stays a dead-code candidate.
     expect(ids(without?.unexplained)).toEqual(["method:Base.cs#Rodar", "method:Testes.cs#Antigo"]);
+  });
+
+  it("treats HTTP actions and tasks as entry points by default (spec 003, story 17)", async () => {
+    const without = (await quality({
+      "PedidosController.cs": `namespace App;
+using Microsoft.AspNetCore.Mvc;
+public class PedidosController {
+  [HttpGet("{id}")]
+  public string Obter(int id) => "";
+  [Route("x"), HttpPost]
+  public void Criar() {}
+  [Microsoft.AspNetCore.Mvc.HttpDeleteAttribute]
+  public void Remover() {}
+  [Task("Sincronizar")]
+  public void Sincronizar() {}
+  [Agendado]
+  public void Agendada() {}
+}`,
+    })).methodsWithoutCalls;
+
+    expect(ids(without?.entrypoint)).toEqual([
+      "method:PedidosController.cs#Criar",
+      "method:PedidosController.cs#Obter",
+      "method:PedidosController.cs#Remover",
+      "method:PedidosController.cs#Sincronizar",
+    ]);
+    expect(ids(without?.unexplained)).toEqual(["method:PedidosController.cs#Agendada"]);
+  });
+
+  it("extends the default entry-point attributes with the extractor option", async () => {
+    const files = {
+      "Jobs.cs": `namespace App;
+public class Jobs {
+  [Agendado("0 * * * *")]
+  public void Rodar() {}
+  [HttpGet]
+  public void Listar() {}
+}`,
+    };
+    const without = (await (await graphWithCustomEntrypoints(files)).status()).quality?.methodsWithoutCalls;
+
+    expect(ids(without?.entrypoint)).toEqual(["method:Jobs.cs#Listar", "method:Jobs.cs#Rodar"]);
+    expect(without?.unexplained.count).toBe(0);
   });
 });

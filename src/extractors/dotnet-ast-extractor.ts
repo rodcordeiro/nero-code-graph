@@ -22,6 +22,11 @@ const CODE_EXTS = new Set([".cs"]);
 export type DotnetAstExtractorOptions = {
   /** Absolute bound root (already allowlisted by caller). */
   boundRoot: string;
+  /**
+   * Extra attribute names that mark an uncalled method as an `entrypoint` (spec 003, story 17),
+   * added to {@link DEFAULT_ENTRYPOINT_ATTRIBUTES}. Namespace and `Attribute` suffix are optional.
+   */
+  entrypointAttributes?: string[];
 };
 
 function listCsFiles(root: string): string[] {
@@ -599,8 +604,18 @@ function emitTypeRelations(
   return unresolvedBases;
 }
 
-/** Test-framework attributes that mark a method as an entry point (xUnit, NUnit, MSTest). */
-const TEST_ATTRIBUTES = new Set(["Fact", "Theory", "Test", "TestCase", "TestMethod", "DataTestMethod"]);
+/**
+ * Attributes that mark an uncalled method as an entry point by default: test frameworks (xUnit,
+ * NUnit, MSTest), ASP.NET Core HTTP actions and the known task attribute (spec 003, story 17).
+ */
+export const DEFAULT_ENTRYPOINT_ATTRIBUTES: readonly string[] = [
+  "Fact", "Theory", "Test", "TestCase", "TestMethod", "DataTestMethod",
+  "HttpGet", "HttpPost", "HttpPut", "HttpPatch", "HttpDelete", "HttpHead", "HttpOptions", "Route",
+  "Task",
+];
+
+/** Attribute name as stored on nodes: no `global::`, namespace nor `Attribute` suffix. */
+const attributeKey = (name: string) => name.trim().replace(/^global::/, "").split(".").pop()!.replace(/Attribute$/, "");
 
 /** Strongest reason first: a collapsed id takes the reason of its strongest declaration. */
 const WITHOUT_CALLS_ORDER: MethodWithoutCallsReason[] =
@@ -609,7 +624,7 @@ const WITHOUT_CALLS_ORDER: MethodWithoutCallsReason[] =
 /**
  * Classify method nodes with no incoming `calls`/`dispatches` (spec 002, slice 9). Runs after every
  * edge is emitted. Reasons, strongest first:
- * - `entrypoint`: `Main`, a known test attribute, or an `override` whose base member is not found
+ * - `entrypoint`: `Main`, an entry-point attribute (`entrypointAttributes`), or an `override` whose base member is not found
  *   in the local base-class chain (base not resolved in the checkout, e.g. `BackgroundService`);
  * - `interfaceMemberWithoutCallers`: a member declared on an interface;
  * - `implementationWithoutInbound`: an explicit interface implementation, an `override` of a local
@@ -624,6 +639,7 @@ function classifyMethodsWithoutCalls(
   hierarchy: ReturnType<typeof indexHierarchy>,
   methodId: (source: Source, method: MethodHit) => string,
   edges: GraphEdge[],
+  entrypointAttributes: ReadonlySet<string>,
 ): {
   methodsWithoutCalls: Record<MethodWithoutCallsReason, SampledCount>;
   interfaceMethodsWithoutImplementation: SampledCount;
@@ -643,7 +659,7 @@ function classifyMethodsWithoutCalls(
   };
   const reasonOf = (source: Source, method: MethodHit): MethodWithoutCallsReason => {
     const override = method.modifiers.includes("override");
-    if (method.name === "Main" || method.attributes.some(attribute => TEST_ATTRIBUTES.has(attribute.name))) return "entrypoint";
+    if (method.name === "Main" || method.attributes.some(attribute => entrypointAttributes.has(attribute.name))) return "entrypoint";
     if (override && !overridesLocalMember(source, method)) return "entrypoint";
     if (method.owner.kind === "interface") return "interfaceMemberWithoutCallers";
     if (method.explicitInterface || override) return "implementationWithoutInbound";
@@ -1251,7 +1267,8 @@ export class DotnetAstExtractor implements Extractor {
     for (const { edge } of requestDispatches.values()) addEdge(edge);
     const nodes = [...nodeMap.values()];
     const edges = [...edgeMap.values()];
-    const withoutCalls = classifyMethodsWithoutCalls(sources, hierarchy, methodId, edges);
+    const withoutCalls = classifyMethodsWithoutCalls(sources, hierarchy, methodId, edges,
+      new Set([...DEFAULT_ENTRYPOINT_ATTRIBUTES, ...this.options.entrypointAttributes ?? []].map(attributeKey)));
     return { schemaVersion: GRAPH_SCHEMA_VERSION, target: { repoKey: input.repoKey, rootLabel: input.rootLabel },
       builtAt: new Date().toISOString(), sourceFingerprint: fingerprintDotnetSources(root),
       extractorId: this.id, extractorVersion: this.version, nodes, edges,
