@@ -19,7 +19,7 @@ import {
 } from "../contracts/types.js";
 import type { Extractor } from "../codegraph/ports.js";
 import { maskLiterals } from "./dotnet/mask-literals.js";
-import { extractDapperSql } from "./dotnet/dapper-sql.js";
+import { extractDapperSql, type ProjectedProperties } from "./dotnet/dapper-sql.js";
 import { extractEfCoreMappings } from "./dotnet/ef-core.js";
 
 const CODE_EXTS = new Set([".cs"]);
@@ -1092,6 +1092,30 @@ function indexProperties(sources: Source[]) {
   return { all, byOwner, byName, fields };
 }
 
+/**
+ * Resolver of the type projected by a Dapper `Query<T>` (spec 004, slice 6): properties of the single
+ * local type `T` and of its local bases (the nearest declaration wins), keyed by lower-case name.
+ */
+function projectedPropertiesOf(sources: Source[], hierarchy: ReturnType<typeof indexHierarchy>,
+  properties: ReturnType<typeof indexProperties>): ProjectedProperties {
+  const byPath = new Map(sources.map(source => [source.path, source]));
+  return (sourcePath, typeName) => {
+    const source = byPath.get(sourcePath);
+    if (!source) return null;
+    const { hits, blocked } = hierarchy.resolve(source, typeName);
+    if (blocked || hits.length !== 1) return null;
+    const found = new Map<string, string>();
+    const seen = new Set<ClassHit>();
+    for (let level: Owner | null | undefined = hits[0]; level && !seen.has(level.owner); level = hierarchy.baseOf(level)) {
+      seen.add(level.owner);
+      for (const [name, target] of properties.byOwner.get(level.owner) ?? []) {
+        if (!found.has(name.toLowerCase())) found.set(name.toLowerCase(), propertyId(target));
+      }
+    }
+    return found;
+  };
+}
+
 /** Node id of a property: `property:path#Class.Name` (ADR-0006). */
 function propertyId(target: PropertyTarget): string {
   return makeNodeId({ kind: "property", relativePath: target.source.path, symbol: `${target.property.owner.name}.${target.property.name}` });
@@ -1112,14 +1136,21 @@ function propertyAccessStats(tally: PropertyAccessTally): Record<UnresolvedPrope
     [reason, { count, sampleIds: [...methods].sort().slice(0, SAMPLE_LIMIT) }])) as Record<UnresolvedPropertyAccessReason, SampledCount>;
 }
 
+/** How the last segment of an access chain is used. */
+type AccessMode = "read" | "write" | "readwrite";
+
 /** Receiver state while walking an access chain. */
 type ReceiverState = { kind: "local"; owner: Owner } | { kind: "untyped" } | { kind: "external" };
 
 /** Prefixes after which an identifier is a type or a name, never a value access. */
 const NOT_ACCESS_PREFIX = /(?:(?:\bnew|\bis|\bas|\btypeof\s*\(|\bnameof\s*\(|\bdefault\s*\(|\bsizeof\s*\(|\bclass|\bstruct|\binterface|\brecord|\benum|\bgoto)\s*|<|::)$/;
 
-/** Whether `offset` lies directly in an object/collection initializer brace (`new T { ... }`). */
-function insideInitializer(text: string, from: number, offset: number): boolean {
+/**
+ * Object/collection initializer brace that directly contains `offset` (`new T { ... }`), or `null`
+ * when there is none. `type` is the created type as written, `null` when the brace has no explicit
+ * type (target-typed `new() { }`, nested `P = { ... }`, collection or array initializer).
+ */
+function initializerAt(text: string, from: number, offset: number): { type: string | null } | null {
   let depth = 0;
   let open = -1;
   for (let i = offset - 1; i >= from; i--) {
@@ -1129,15 +1160,27 @@ function insideInitializer(text: string, from: number, offset: number): boolean 
       break;
     }
   }
-  if (open < 0) return false;
+  if (open < 0) return null;
   let j = lastNonSpace(text, open - 1);
   if (text[j] === ")") {
     const paren = matchingBack(text, j, "(", ")");
-    if (paren < 0) return false;
+    if (paren < 0) return null;
     j = lastNonSpace(text, paren - 1);
   }
   const head = text.slice(Math.max(from, j - 200), j + 1);
-  return /\bnew(?:\s+(?:global::)?[\w.]+(?:\s*<[^;{}()]*>)?(?:\s*\[[\s,]*\])?)?$/.test(head) || /[=,([]$/.test(head);
+  const created = head.match(/\bnew(?:\s+((?:global::)?[\w.]+(?:\s*<[^;{}()]*>)?(?:\s*\[[\s,]*\])?))?$/);
+  if (created) return { type: created[1] && !created[1].includes("[") ? created[1].replace(/\s+/g, "") : null };
+  return /[=,([]$/.test(head) ? { type: null } : null;
+}
+
+/**
+ * Element type of a sequence type as written: the single generic argument (`List<T>`,
+ * `IEnumerable<T>`, `EntityTypeBuilder<T>`, `IQueryable<T>`) or the array element (`T[]`);
+ * `null` for anything else (non-generic, several arguments).
+ */
+function elementType(type: string): string | null {
+  const bare = type.replace(/\s+/g, "").replace(/\?$/, "");
+  return bare.match(/^[\w.:]+<([\w.:]+\??)>$/)?.[1] ?? bare.match(/^([\w.:]+)\[\]$/)?.[1] ?? null;
 }
 
 /**
@@ -1145,8 +1188,11 @@ function insideInitializer(text: string, from: number, offset: number): boolean 
  * chain (`a.B.C`, `this.B`, implicit `B`, `new T().B`) is walked segment by segment while the
  * receiver type is local and known: `EXTRACTED` for the property found on that type or up its local
  * base chain; `AMBIGUOUS` when the receiver has no type and exactly one local property has the name;
- * nothing for an external receiver type. The left side of `=` is a write, everything else a read
- * (initializers and compound assignment are slice 3). One edge per access line.
+ * nothing for an external receiver type. The left side of `=` and an initializer member
+ * (`new T { P = x }`) are writes; compound assignment (`+=`, `??=`...) is a read and a write; the
+ * rest is a read (slice 3). Accesses inside lambdas belong to the enclosing method; an untyped
+ * lambda parameter takes the element type of a typed local receiver (`xs.Select(p => p.B)` with
+ * `List<T> xs`). One edge per access line and kind.
  *
  * @param context.bindingType declared or inferred type of a local/parameter/field in scope (`null` if untyped).
  * @param context.localBound whether a local or parameter (not a member) named `name` is in scope.
@@ -1196,13 +1242,17 @@ function emitPropertyAccesses(context: {
     addEdge({ from, to: propertyId(target), kind: write ? "writes" : "reads", provenance: certain ? "EXTRACTED" : "AMBIGUOUS",
       evidence: { file: source.path, line: lineAt(text, offset) } });
   };
-  /** Walk `segments` (name + absolute offset) from `state`; the last one is written when `write`. */
-  const walk = (state: ReceiverState, segments: { name: string; offset: number }[], write: boolean) => {
+  /** Walk `segments` (name + absolute offset) from `state`; `mode` applies to the last one, the rest are reads. */
+  const walk = (state: ReceiverState, segments: { name: string; offset: number }[], mode: AccessMode) => {
     for (const [i, { name, offset }] of segments.entries()) {
-      const isWrite = write && i === segments.length - 1;
+      const last = i === segments.length - 1 ? mode : "read";
+      const emitAll = (target: PropertyTarget, certain: boolean) => {
+        if (last !== "write") emit(target, offset, false, certain);
+        if (last !== "read") emit(target, offset, true, certain);
+      };
       if (state.kind === "untyped") {
         const candidates = properties.byName.get(name) ?? [];
-        if (candidates.length === 1) emit(candidates[0], offset, isWrite, false);
+        if (candidates.length === 1) emitAll(candidates[0], false);
         else if (candidates.length > 1) count("untypedReceiver");
         return;
       }
@@ -1212,7 +1262,7 @@ function emitPropertyAccesses(context: {
       }
       const found = find(state.owner, name);
       if (found.property) {
-        emit(found.property, offset, isWrite, true);
+        emitAll(found.property, true);
         state = stateOf(found.property.property.type, found.property.source);
       } else if (found.field) {
         state = stateOf(found.field, state.owner.source);
@@ -1225,12 +1275,37 @@ function emitPropertyAccesses(context: {
       }
     }
   };
-  /** Segments of a dotted chain text starting at absolute `at`; drops a trailing call, reports a trailing `=`. */
-  const parse = (chain: string, at: number): { segments: { name: string; offset: number }[]; write: boolean } => {
+  /** Segments of a dotted chain text starting at absolute `at`; drops a trailing call, reports a trailing `=` or compound assignment. */
+  const parse = (chain: string, at: number): { segments: { name: string; offset: number }[]; mode: AccessMode } => {
     const segments = [...chain.matchAll(/[A-Za-z_]\w*/g)].map(m => ({ name: m[0], offset: at + m.index! }));
     const after = text.slice(at + chain.length, at + chain.length + 300);
     if (/^\s*(?:<[^;{}()=]*>)?\s*\(/.test(after)) segments.pop();
-    return { segments, write: /^\s*=(?![=>])/.test(after) };
+    const mode = /^\s*=(?![=>])/.test(after) ? "write" : /^\s*(?:\?\?|<<|>>|[-+*\/%&|^])=/.test(after) ? "readwrite" : "read";
+    return { segments, mode };
+  };
+  /**
+   * Element type of the receiver of the call that takes lambda parameter `name` (declared before
+   * `at`) as argument: `recv.M(name => ...)` with `recv` typed `List<T>`/`T[]`... gives `T`.
+   */
+  const lambdaElementType = (name: string, at: number, depth = 0): string | null => {
+    if (depth > 3) return null;
+    const declarations = [...text.slice(start, at).matchAll(new RegExp(String.raw`(?:\(\s*${name}\s*\)|(?<![\w.@])${name})\s*=>`, "g"))];
+    const declaration = declarations.at(-1);
+    if (!declaration) return null;
+    let open = lastNonSpace(text, start + declaration.index! - 1);
+    if (text[open] === ",") {
+      for (let level = 0; open >= start; open--) {
+        if (")]}".includes(text[open])) level++;
+        else if ("([{".includes(text[open]) && level-- === 0) break;
+      }
+    }
+    if (open < start || text[open] !== "(") return null;
+    const receiver = text.slice(start, open).match(/(?<![\w.@])((?:this\.)?[A-Za-z_]\w*)\s*\??\.\s*[A-Za-z_]\w*\s*(?:<[^;{}()]*>)?\s*$/)?.[1];
+    if (!receiver) return null;
+    const head = receiver.replace(/^this\./, "");
+    const type = context.bindingType(receiver, open)
+      ?? (!receiver.startsWith("this.") && context.localBound(head, open) ? lambdaElementType(head, open, depth + 1) : null);
+    return type ? elementType(type) : null;
   };
   const self: Owner = { source, owner: caller.owner };
   // Chains headed by an identifier, `this` or `base`.
@@ -1238,45 +1313,51 @@ function emitPropertyAccesses(context: {
     const head = m[1];
     const at = start + m.index;
     if (NOT_ACCESS_PREFIX.test(body.slice(Math.max(0, m.index - 12), m.index))) continue;
-    const { segments, write } = parse(m[0], at);
+    const { segments, mode } = parse(m[0], at);
+    const write = mode === "write";
     const rest = segments.slice(1);
     if (head === "this" || head === "base") {
       const state: ReceiverState | null = head === "this" ? { kind: "local", owner: self } : (() => {
         const base = hierarchy.baseOf(self);
         return base === undefined ? { kind: "external" as const } : base ? { kind: "local" as const, owner: base } : null;
       })();
-      if (state && rest.length) walk(state, rest, write);
+      if (state && rest.length) walk(state, rest, mode);
       continue;
     }
     if (NOT_TYPES.has(head) || !segments.length) continue;
     if (context.localBound(head, at)) {
-      if (rest.length) walk(stateOf(context.bindingType(head, at), source), rest, write);
+      if (rest.length) walk(stateOf(context.bindingType(head, at) ?? lambdaElementType(head, at), source), rest, mode);
       continue;
     }
     const after = text.slice(at + m[0].length, at + m[0].length + 60);
     const next = after.match(/^\s*@?([A-Za-z_]\w*)/)?.[1];
-    // `T name` declaration, generic type, named argument or initializer member (slice 3).
+    // `T name` declaration, generic type or named argument.
     if (!rest.length && ((next && !AFTER_EXPRESSION.has(next)) || /^(?:<|\s*(?:\?\s*[A-Za-z_]|\[\s*\]|:(?!:)))/.test(after))) continue;
-    if (!rest.length && write && insideInitializer(text, start, at)) continue;
+    // Initializer member: a write on the created type; untyped initializers emit nothing.
+    const initializer = !rest.length && write ? initializerAt(text, start, at) : null;
+    if (initializer) {
+      if (initializer.type) walk(stateOf(initializer.type, source), segments, "write");
+      continue;
+    }
     const own = find(self, head);
     if (own.property || own.field) {
-      walk({ kind: "local", owner: self }, segments, write);
+      walk({ kind: "local", owner: self }, segments, mode);
       continue;
     }
     // Unbound capitalised head: a local static type, else a namespace or external type (not counted).
     if (/^[A-Z]/.test(head) && rest.length) {
       const state = stateOf(head, source);
-      if (state.kind === "local") walk(state, rest, write);
+      if (state.kind === "local") walk(state, rest, mode);
     }
   }
   // Chains on an expression result: `new T(...).B` resolves; other results are untyped receivers.
   for (const m of body.matchAll(/[)\]}]\s*\??\.\s*([A-Za-z_]\w*(?:\s*\??\.\s*[A-Za-z_]\w*)*)/g)) {
     const close = start + m.index;
     const at = start + m.index + m[0].indexOf(m[1]);
-    const { segments, write } = parse(m[1], at);
+    const { segments, mode } = parse(m[1], at);
     if (!segments.length) continue;
     const created = text[close] === "]" ? null : createdTypeBefore(text, close);
-    walk(created && created.start >= start ? stateOf(created.type, source) : { kind: "untyped" }, segments, write);
+    walk(created && created.start >= start ? stateOf(created.type, source) : { kind: "untyped" }, segments, mode);
   }
 }
 
@@ -1392,7 +1473,20 @@ function resolveBaseCall(
 /** Typed parameters; values remain internal and never enter GraphDocument. */
 function typedBindings(text: string, start: number, end: number): Binding[] {
   const re = new RegExp(String.raw`\b(${TYPE})\s+([A-Za-z_]\w*)\s*(?=[,)=;{]|$)`, "g");
-  return [...text.matchAll(re)].filter(m => !NON_METHODS.has(m[1])).map(m => ({
+  // Split on top-level commas first: `List<A> a, B<C> b` would otherwise match as one generic type.
+  const parts: string[] = [];
+  let depth = 0;
+  let from = 0;
+  for (let i = 0; i < text.length; i++) {
+    if ("<([".includes(text[i])) depth++;
+    else if (">)]".includes(text[i])) depth = Math.max(0, depth - 1);
+    else if (text[i] === "," && depth === 0) {
+      parts.push(text.slice(from, i));
+      from = i + 1;
+    }
+  }
+  parts.push(text.slice(from));
+  return parts.flatMap(part => [...part.matchAll(re)]).filter(m => !NON_METHODS.has(m[1])).map(m => ({
     name: m[2], type: m[1] === "var" ? null : m[1].replace(/\s+/g, ""), start, end,
   }));
 }
@@ -1848,7 +1942,8 @@ export class DotnetAstExtractor implements Extractor {
     for (const { edge } of requestDispatches.values()) addEdge(edge);
     // Spec 004, slice 5: Dapper SQL → table/column nodes and INFERRED reads/writes.
     const dapper = extractDapperSql(sources.map(source => ({ ...source,
-      methods: source.methods.map(method => ({ ...method, id: methodId(source, method) })) })), this.options.dapperCommandMethods);
+      methods: source.methods.map(method => ({ ...method, id: methodId(source, method) })) })), this.options.dapperCommandMethods,
+      projectedPropertiesOf(sources, hierarchy, properties));
     for (const node of dapper.nodes) if (!nodeMap.has(node.id)) nodeMap.set(node.id, node);
     for (const edge of dapper.edges) addEdge(edge);
     // Spec 004, slice 4: EF Core configurations → EXTRACTED maps_to (entity → table, property → column).
