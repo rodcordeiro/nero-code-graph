@@ -1,5 +1,6 @@
 import ts from "typescript";
 import type { GraphEdge } from "../../contracts/types.js";
+import { decoratorName, nameOf } from "./decorators.js";
 import { lineOf, type GraphDraft, type SourceUnit } from "./graph-draft.js";
 import { isConcrete, ownInstanceMembers } from "./interface-dispatch.js";
 import { callerWithin, symbolAt } from "./resolve.js";
@@ -98,16 +99,8 @@ function localClass(symbol: ts.Symbol | undefined, draft: GraphDraft): ts.Declar
 
 /** Arguments of the class decorators whose name, as exported by their module, ends in `Handler`. */
 function registeredBy(declaration: ts.ClassDeclaration, checker: ts.TypeChecker): ts.Expression[] {
-  return (ts.getDecorators(declaration) ?? []).flatMap(({ expression }) => {
-    if (!ts.isCallExpression(expression)) return [];
-    const name = nameOf(expression.expression);
-    const imported = checker.getSymbolAtLocation(name)?.declarations?.find(ts.isImportSpecifier)?.propertyName;
-    const text = (imported ?? name).getText().trim();
-    return text.endsWith("Handler") ? [...expression.arguments] : [];
-  });
-}
-
-/** `C` in `ns.C`; the expression itself otherwise. */
-function nameOf(expression: ts.Expression): ts.Node {
-  return ts.isPropertyAccessExpression(expression) ? expression.name : expression;
+  return (ts.getDecorators(declaration) ?? []).flatMap((decorator) =>
+    ts.isCallExpression(decorator.expression) && decoratorName(decorator, checker).endsWith("Handler")
+      ? [...decorator.expression.arguments]
+      : []);
 }

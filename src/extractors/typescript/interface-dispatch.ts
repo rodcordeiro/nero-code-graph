@@ -52,7 +52,12 @@ export function interfaceMethodsWithoutImplementation(draft: GraphDraft): Sample
       if (id && !dispatching.has(id)) without.add(id);
     }
   }
-  return { count: without.size, sampleIds: [...without].sort().slice(0, SAMPLE_LIMIT) };
+  return sampled([...without]);
+}
+
+/** Count of distinct `ids`, with the first ones in order as samples. */
+export function sampled(ids: readonly string[]): SampledCount {
+  return { count: ids.length, sampleIds: [...ids].sort().slice(0, SAMPLE_LIMIT) };
 }
 
 /** Instance members `declaration` itself declares under `name`; type-only (`declare`, merged interface) ones stay out. */
@@ -72,7 +77,8 @@ export function isConcrete(member: ts.Declaration): boolean {
   return (ts.isMethodDeclaration(member) || ts.isAccessor(member)) && member.body !== undefined;
 }
 
-function classSymbol(declaration: ts.ClassLikeDeclaration, checker: ts.TypeChecker): ts.Symbol | undefined {
+/** Symbol of a named class: its `members` are the instance ones, its `exports` the static ones. */
+export function classSymbol(declaration: ts.ClassLikeDeclaration, checker: ts.TypeChecker): ts.Symbol | undefined {
   return declaration.name && checker.getSymbolAtLocation(declaration.name);
 }
 

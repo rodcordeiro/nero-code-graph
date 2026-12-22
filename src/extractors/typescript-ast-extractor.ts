@@ -9,6 +9,7 @@ import { collectHierarchy, Hierarchy } from "./typescript/hierarchy.js";
 import { collectImports } from "./typescript/imports.js";
 import { collectInterfaceDispatches, interfaceMethodsWithoutImplementation } from "./typescript/interface-dispatch.js";
 import { collectMethodGroups } from "./typescript/method-group.js";
+import { classifyMethodsWithoutCalls } from "./typescript/methods-without-calls.js";
 import { collectNodes } from "./typescript/nodes.js";
 import { createBoundProgram, fingerprintTsSources, listTsFiles, rel } from "./typescript/program.js";
 import { UnresolvedCalls } from "./typescript/unresolved-calls.js";
@@ -61,7 +62,8 @@ export class TypescriptAstExtractor implements Extractor {
     }
     const hierarchy = new Hierarchy(draft, checker);
     const unresolvedBases = collectHierarchy(draft, hierarchy);
-    const unresolvedCalls = new UnresolvedCalls(checker, new Set(units.map((unit) => unit.sf)));
+    const sources = new Set(units.map((unit) => unit.sf));
+    const unresolvedCalls = new UnresolvedCalls(checker, sources);
     for (const unit of units) collectCalls(unit, draft, checker, importedBy.get(unit)!, unresolvedCalls, hierarchy);
     for (const unit of units) collectMethodGroups(unit, draft, checker, hierarchy);
     collectInterfaceDispatches(draft, checker, hierarchy);
@@ -85,6 +87,7 @@ export class TypescriptAstExtractor implements Extractor {
         unresolvedBases,
         dispatchLinks: edges.filter((edge) => edge.kind === "dispatches").length,
         interfaceMethodsWithoutImplementation: interfaceMethodsWithoutImplementation(draft),
+        methodsWithoutCalls: classifyMethodsWithoutCalls(draft, checker, hierarchy, sources),
       },
     };
   }
