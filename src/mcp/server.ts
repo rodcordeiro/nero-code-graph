@@ -83,7 +83,7 @@ export function createMcpServer(options: McpHostOptions): McpServer {
   server.registerTool(
     "cg_shortest_path",
     {
-      description: "Shortest directed path between two node ids.",
+      description: "Shortest path between two node ids: directed by default; direction both walks edges in either sense (column-to-column lineage via reads/writes/maps_to); optional relationFilter.",
       inputSchema: pathSchema,
       annotations: { readOnlyHint: true },
     },

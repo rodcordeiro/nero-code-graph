@@ -186,6 +186,6 @@ Assinaturas + implementação de um método são **um** nó `method` (e uma ares
 | `cg_query_graph` | Subgrafo por pergunta, paginado; filtros de atributo e código de teste |
 | `cg_get_node` | Detalhe do símbolo |
 | `cg_get_neighbors` | 1 hop + filtros de relação, proveniência, atributo e código de teste |
-| `cg_shortest_path` | Caminho A→B (BFS dirigido) |
+| `cg_shortest_path` | Caminho A→B (BFS). `direction`: `outgoing` (padrão, dirigido) ou `both` (atravessa a aresta nos dois sentidos; o hop mantém `from`/`to` da aresta gravada — linhagem coluna → propriedade ← método → propriedade → coluna). `relationFilter` opcional |
 
 Hints: consultas com `readOnlyHint`; generate é escrita (opt-in).
