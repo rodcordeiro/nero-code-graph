@@ -19,7 +19,7 @@ import {
 } from "../contracts/types.js";
 import type { Extractor } from "../codegraph/ports.js";
 import { maskLiterals } from "./dotnet/mask-literals.js";
-import { extractDapperSql } from "./dotnet/dapper-sql.js";
+import { extractDapperSql, type ProjectedProperties } from "./dotnet/dapper-sql.js";
 
 const CODE_EXTS = new Set([".cs"]);
 
@@ -1091,6 +1091,30 @@ function indexProperties(sources: Source[]) {
   return { all, byOwner, byName, fields };
 }
 
+/**
+ * Resolver of the type projected by a Dapper `Query<T>` (spec 004, slice 6): properties of the single
+ * local type `T` and of its local bases (the nearest declaration wins), keyed by lower-case name.
+ */
+function projectedPropertiesOf(sources: Source[], hierarchy: ReturnType<typeof indexHierarchy>,
+  properties: ReturnType<typeof indexProperties>): ProjectedProperties {
+  const byPath = new Map(sources.map(source => [source.path, source]));
+  return (sourcePath, typeName) => {
+    const source = byPath.get(sourcePath);
+    if (!source) return null;
+    const { hits, blocked } = hierarchy.resolve(source, typeName);
+    if (blocked || hits.length !== 1) return null;
+    const found = new Map<string, string>();
+    const seen = new Set<ClassHit>();
+    for (let level: Owner | null | undefined = hits[0]; level && !seen.has(level.owner); level = hierarchy.baseOf(level)) {
+      seen.add(level.owner);
+      for (const [name, target] of properties.byOwner.get(level.owner) ?? []) {
+        if (!found.has(name.toLowerCase())) found.set(name.toLowerCase(), propertyId(target));
+      }
+    }
+    return found;
+  };
+}
+
 /** Node id of a property: `property:path#Class.Name` (ADR-0006). */
 function propertyId(target: PropertyTarget): string {
   return makeNodeId({ kind: "property", relativePath: target.source.path, symbol: `${target.property.owner.name}.${target.property.name}` });
@@ -1847,7 +1871,8 @@ export class DotnetAstExtractor implements Extractor {
     for (const { edge } of requestDispatches.values()) addEdge(edge);
     // Spec 004, slice 5: Dapper SQL → table/column nodes and INFERRED reads/writes.
     const dapper = extractDapperSql(sources.map(source => ({ ...source,
-      methods: source.methods.map(method => ({ ...method, id: methodId(source, method) })) })), this.options.dapperCommandMethods);
+      methods: source.methods.map(method => ({ ...method, id: methodId(source, method) })) })), this.options.dapperCommandMethods,
+      projectedPropertiesOf(sources, hierarchy, properties));
     for (const node of dapper.nodes) if (!nodeMap.has(node.id)) nodeMap.set(node.id, node);
     for (const edge of dapper.edges) addEdge(edge);
     const nodes = [...nodeMap.values()];
