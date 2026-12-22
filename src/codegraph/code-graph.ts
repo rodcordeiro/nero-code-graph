@@ -363,6 +363,12 @@ export class CodeGraph {
     return { envelope, payload: { hops } };
   }
 
+  /**
+   * Keyword query over node ids and names (tokens longer than 2 chars, any token matches). With no
+   * usable token and an attribute filter or a `production`/`test` filter, every class/method node
+   * is a candidate and the filters select (spec 003, story 13); otherwise an empty question
+   * matches nothing. Paginated by `limit`/`cursor`.
+   */
   async queryGraph(
     question: string,
     options?: KeywordQueryOptions,
@@ -417,10 +423,13 @@ export class CodeGraph {
       .split(/[^a-z0-9_#./:-]+/i)
       .filter((t) => t.length > 2);
     const keep = testCodePredicate(doc, options?.testCodeFilter);
+    // No usable token but a filter: every class/method is a candidate and the filters select.
+    const listAll = tokens.length === 0 && (Boolean(options?.attributeFilter?.length) || keep !== null);
     const matched = doc.nodes.filter((n) => {
       if (keep && !keep(n.id)) return false;
       const hay = `${n.id} ${n.name}`.toLowerCase();
-      return tokens.some((t) => hay.includes(t)) && matchesAttributeFilter(n, options?.attributeFilter);
+      const candidate = listAll ? n.kind === "class" || n.kind === "method" : tokens.some((t) => hay.includes(t));
+      return candidate && matchesAttributeFilter(n, options?.attributeFilter);
     });
     const ids = new Set(matched.map((n) => n.id));
     const hops: QueryHop[] = [];

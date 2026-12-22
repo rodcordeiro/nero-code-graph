@@ -103,10 +103,11 @@ export type UnresolvedCallReason =
 
 /**
  * Why a .NET type use produced no `imports` edge (spec 003). Uses resolving to the own file emit
- * nothing and are not counted. `blockedByAlias` also covers the other conservative blockers of the
- * using file (several namespaces, conditional directives).
+ * nothing and are not counted. `blockedByAlias`: the using file has a `using` alias (or
+ * `using static`); `blockedConservatively`: the using file, or the file of a hit, is outside the
+ * supported layout (several namespaces, conditional directives).
  */
-export type UnresolvedTypeUseReason = "externalType" | "ambiguous" | "blockedByAlias";
+export type UnresolvedTypeUseReason = "externalType" | "ambiguous" | "blockedByAlias" | "blockedConservatively";
 
 /** Why a method has no incoming `calls`/`dispatches` (spec 002). */
 export type MethodWithoutCallsReason =

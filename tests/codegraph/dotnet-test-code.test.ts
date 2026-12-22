@@ -103,6 +103,15 @@ describe("dotnet-ast test code marking (spec 003, slice 4)", () => {
       "method class:tests/App.Tests/ServicoTests.cs#ServicoTests -> method:tests/App.Tests/ServicoTests.cs#Executa",
       "method class:tests/App.Tests/ServicoTests.cs#ServicoTests -> method:tests/App.Tests/ServicoTests.cs#ExecutaVarios",
     ]);
+
+    // Empty question + filter: every test class/method.
+    const all = await cg.queryGraph("", { testCodeFilter: "test" });
+    if (!("hops" in all.payload)) throw new Error("missing hops");
+    expect([...all.payload.matchedNodeIds].sort()).toEqual([
+      "class:src/App/Smoke.cs#Smoke", "class:tests/App.Tests/Apoio.cs#Apoio",
+      "class:tests/App.Tests/ServicoTests.cs#ServicoTests", "method:src/App/Smoke.cs#Roda",
+      "method:tests/App.Tests/Apoio.cs#Preparar", ...testCallers,
+    ]);
   });
 
   it("marks the artifact stale when a .csproj PackageReference changes", async () => {

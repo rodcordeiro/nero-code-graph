@@ -24,6 +24,9 @@ public class Agendador {
 
   [AuditadoAttribute(typeof(Agendador), nameof(Carregar), Origem = Config.Origem)]
   public void Auxiliar() {}
+
+  [Prioridade(0x1F, 0xFF, 1.5f, "a\\u0041\\x42\\U00000043\\x4a1")]
+  public void Literais() {}
 }`,
   "AuditadoAttribute.cs": `namespace App.Tasks;
 using System;
@@ -75,6 +78,13 @@ describe("dotnet-ast attributes on class and method nodes (spec 003, slice 2)", 
         { name: "Origem", kind: "expression" },
       ] },
     ]);
+    // Hex keeps its F/D digits; \u, \x (1-4 digits) and \U escapes are decoded.
+    expect((await node(cg, "method:Agendador.cs#Literais")).attributes?.[0].arguments).toEqual([
+      { kind: "number", value: 31 },
+      { kind: "number", value: 255 },
+      { kind: "number", value: 1.5 },
+      { kind: "string", value: "aABC\u04a1" },
+    ]);
     expect((await node(cg, "class:Agendador.cs#Agendador")).attributes).toBeUndefined();
   });
 
@@ -102,5 +112,18 @@ describe("dotnet-ast attributes on class and method nodes (spec 003, slice 2)", 
     expect(res.payload.matchedNodeIds).toEqual(["method:Agendador.cs#Carregar"]);
     expect(res.payload.hops.every(h => h.from === "method:Agendador.cs#Carregar" || h.to === "method:Agendador.cs#Carregar"))
       .toBe(true);
+  });
+
+  it("lists every class/method with an attribute when the question is empty (story 13)", async () => {
+    const cg = await graph(fixture);
+    const matched = async (question: string, attributeFilter?: { name: string }[]) => {
+      const res = await cg.queryGraph(question, { attributeFilter });
+      if (!("matchedNodeIds" in res.payload)) throw new Error("no matches");
+      return res.payload.matchedNodeIds;
+    };
+    expect(await matched("", [{ name: "Task" }])).toEqual(["method:Agendador.cs#Carregar"]);
+    expect(await matched(" ?! ", [{ name: "Route" }])).toEqual(["class:PedidosController.cs#PedidosController"]);
+    // Without a filter an empty question still matches nothing.
+    expect(await matched("")).toEqual([]);
   });
 });

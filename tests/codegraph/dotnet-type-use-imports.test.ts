@@ -13,7 +13,7 @@ async function imports(cg: CodeGraph, file: string): Promise<QueryHop[]> {
 
 /** One local type per use position of spec 003, story 2: each is used only in that position. */
 const positions = ["PParam", "PReturn", "PProp", "PField", "PLocal", "PBase", "PGeneric", "PNew",
-  "PStatic", "PTypeof", "PNameof", "PCast", "PIs", "PAs"];
+  "PStatic", "PTypeof", "PNameof", "PCast", "PIs", "PAs", "PForeach", "PCatch", "PDefault"];
 
 const fixture: Record<string, string> = {
   ...Object.fromEntries(positions.map(name => [`${name}.cs`, `namespace Shop.Domain; public class ${name} { }`])),
@@ -41,6 +41,9 @@ public class Consumer : PBase {
     var c = (PCast)obj;
     if (obj is PIs) { }
     var a = obj as PAs;
+    foreach (PForeach item in new object[0]) { }
+    try { } catch (PCatch) { }
+    var z = default(PDefault);
     var b = new StringBuilder();
     Dup d = null;
     Helper h = new Helper();
@@ -50,6 +53,8 @@ class Helper { }`,
   "Aliased.cs": `namespace Shop.App;
 using Ord = Shop.Domain.PNew;
 public class Aliased { public void M(PNew p) { } }`,
+  "Multi.cs": `namespace Shop.Multi.A { public class MultiA { private Shop.Domain.PNew _p; } }
+namespace Shop.Multi.B { }`,
 };
 
 describe("dotnet imports by type use (spec 003, slice 1)", () => {
@@ -66,16 +71,18 @@ describe("dotnet imports by type use (spec 003, slice 1)", () => {
     expect(hops.some(h => h.to === "file:Idle.cs#Idle.cs" || h.to === "file:Consumer.cs#Consumer.cs")).toBe(false);
     // Several occurrences: one edge per file pair, evidence on the first use.
     expect(hops.find(h => h.to === "file:PParam.cs#PParam.cs")?.evidence).toEqual({ file: "Consumer.cs", line: 10 });
-    // An alias blocks resolution in the whole file.
+    // An alias, or several namespaces, block resolution in the whole file.
     expect(await imports(cg, "Aliased.cs")).toEqual([]);
+    expect(await imports(cg, "Multi.cs")).toEqual([]);
   });
 
   it("reports skipped namespace imports and unresolved type uses by reason in status().quality", async () => {
     const quality = (await (await graph(fixture)).status()).quality;
-    // Old expansion: 16 Shop.Domain files × 15 peers, Consumer ↔ Aliased (same namespace),
-    // Consumer → 16 Shop.Domain + DupB + Idle (the alias target is a type, not a namespace).
-    expect(quality?.namespaceImportsSkipped).toBe(16 * 15 + 2 + 18);
+    // Old expansion: 19 Shop.Domain files × 18 peers, Consumer ↔ Aliased (same namespace),
+    // Consumer → 19 Shop.Domain + DupB + Idle (the alias target is a type, not a namespace).
+    expect(quality?.namespaceImportsSkipped).toBe(19 * 18 + 2 + 21);
     // External: System.Attribute, System.Collections.Generic.List<>, StringBuilder (`object` is a keyword).
-    expect(quality?.unresolvedTypeUses).toEqual({ externalType: 3, ambiguous: 1, blockedByAlias: 1 });
+    // Blocked: the alias in Aliased.cs; conservatively, the two namespaces of Multi.cs.
+    expect(quality?.unresolvedTypeUses).toEqual({ externalType: 3, ambiguous: 1, blockedByAlias: 1, blockedConservatively: 1 });
   });
 });

@@ -334,7 +334,24 @@ function topLevelSpans(text: string, raw: string, from: number, to: number): Arr
 }
 
 const NUMBER = /^-?(?:0[xX][\da-fA-F_]+|0[bB][01_]+|(?:\d[\d_]*)?\.?\d[\d_]*(?:[eE][+-]?\d+)?)(?:[uU][lL]?|[lL][uU]?|[fFdDmM])?$/;
-const ESCAPES: Record<string, string> = { n: "\n", t: "\t", r: "\r", "0": "\0" };
+const ESCAPES: Record<string, string> = { n: "\n", t: "\t", r: "\r", "0": "\0", a: "\x07", b: "\b", f: "\f", v: "\v" };
+/** One C# escape sequence: `\uXXXX`, `\xH[H][H][H]`, `\UXXXXXXXX` or a single character. */
+const ESCAPE = /\\(?:u([\da-fA-F]{4})|x([\da-fA-F]{1,4})|U([\da-fA-F]{8})|(.))/g;
+
+/** Decoded body of a regular string literal; null when a `\u`/`\x`/`\U` escape is malformed or out of range. */
+function unescapeString(body: string): string | null {
+  let malformed = false;
+  const value = body.replace(ESCAPE, (_, u?: string, x?: string, big?: string, c?: string) => {
+    if (c !== undefined) {
+      if ("uxU".includes(c)) malformed = true;
+      return ESCAPES[c] ?? c;
+    }
+    const code = parseInt(u ?? x ?? big!, 16);
+    if (code > 0x10ffff) malformed = true;
+    return malformed ? "" : String.fromCodePoint(code);
+  });
+  return malformed ? null : value;
+}
 
 /**
  * Value of one attribute argument from its raw source text (`expr` trimmed): string, number and
@@ -342,12 +359,14 @@ const ESCAPES: Record<string, string> = { n: "\n", t: "\t", r: "\r", "0": "\0" }
  */
 function attributeValue(expr: string): Omit<AttributeArgument, "name"> {
   if (/^"(?:[^"\\\n]|\\.)*"$/.test(expr)) {
-    return { kind: "string", value: expr.slice(1, -1).replace(/\\(.)/g, (_, c: string) => ESCAPES[c] ?? c) };
+    const value = unescapeString(expr.slice(1, -1));
+    return value === null ? { kind: "expression" } : { kind: "string", value };
   }
   if (/^@"(?:[^"]|"")*"$/.test(expr)) return { kind: "string", value: expr.slice(2, -1).replace(/""/g, '"') };
   if (expr === "true" || expr === "false") return { kind: "boolean", value: expr === "true" };
   if (NUMBER.test(expr)) {
-    const digits = expr.replace(/_/g, "").replace(/(?:[uU][lL]?|[lL][uU]?|[fFdDmM])$/, "");
+    const hex = /^-?0[xX]/.test(expr);
+    const digits = expr.replace(/_/g, "").replace(hex ? /(?:[uU][lL]?|[lL][uU]?)$/ : /(?:[uU][lL]?|[lL][uU]?|[fFdDmM])$/, "");
     const value = Number(digits);
     if (Number.isFinite(value)) return { kind: "number", value };
   }
@@ -482,8 +501,9 @@ type TypeUse = { reference: string; offset: number; chain?: boolean; attribute?:
 
 /**
  * Syntactic type uses of a source, in offset order: declarations (parameter, return, property,
- * field, variable), base lists, `new T`, static receivers, `typeof`, `nameof`, casts, `is`/`as` and
- * attributes. Generic arguments stay inside `reference`. `using`/`namespace` directives are skipped.
+ * field, variable, `foreach` and `catch` variables), base lists, `new T`, static receivers, `typeof`,
+ * `nameof`, `default`, casts, `is`/`as` and attributes. Generic arguments stay inside `reference`.
+ * `using`/`namespace` directives are skipped.
  */
 function collectTypeUses(source: Source): TypeUse[] {
   const blank = (directive: string) => directive.replace(/[^\n]/g, " ");
@@ -520,6 +540,8 @@ function collectTypeUses(source: Source): TypeUse[] {
   after(/\b(?:is|as)\s+(?:not\s+)?/g);
   after(/\btypeof\s*\(\s*/g);
   after(/\bnameof\s*\(\s*/g, { chain: true });
+  // `default(T)`, `catch (T)` without a variable and `foreach (T item in ...)`.
+  after(/\b(?:default|catch|foreach)\s*\(\s*/g);
   for (const m of text.matchAll(/\(\s*/g)) {
     const before = lastNonSpace(text, m.index - 1);
     if (/[\w)\]]/.test(text[before] ?? "") &&
@@ -610,21 +632,21 @@ function indexHierarchy(sources: Source[]) {
   /**
    * Candidate local types of `reference` written in `source`: the hits of the first lexical scope
    * (enclosing namespaces, then the file's usings and the global namespace) that has any, matched
-   * by generic arity. `blocked` when the file is outside the supported layout (several namespaces,
-   * conditional directives) or has an alias and the reference is not `global::`-qualified; a hit in
-   * an unsupported file also blocks.
+   * by generic arity. `blocked` is `"alias"` when the file has an alias and the reference is not
+   * `global::`-qualified, `"conservative"` when the file is outside the supported layout (several
+   * namespaces, conditional directives) or a hit lies in such a file.
    */
-  const resolve = (source: Source, reference: string): { hits: Owner[]; blocked: boolean } => {
+  const resolve = (source: Source, reference: string): { hits: Owner[]; blocked?: "alias" | "conservative" } => {
     const context = contexts.get(source)!;
-    if (context.unsupported) return { hits: [], blocked: true };
+    if (context.unsupported) return { hits: [], blocked: "conservative" };
     const generic = reference.match(/^([^<]+?)\s*<(.*)>$/);
     const bare = generic ? generic[1] : reference;
-    if (!TYPE_NAME.test(bare)) return { hits: [], blocked: false };
+    if (!TYPE_NAME.test(bare)) return { hits: [] };
     const arity = generic ? genericArity(generic[2]) : 0;
     const absolute = bare.startsWith("global::");
     const name = typeKey(bare.replace(/^global::/, ""), arity);
     const namespaces = source.namespace?.split(".") ?? [];
-    if (!absolute && context.aliases) return { hits: [], blocked: true };
+    if (!absolute && context.aliases) return { hits: [], blocked: "alias" };
     const scopes = absolute ? [[name]] : [
       ...namespaces.map((_, i) => [`${namespaces.slice(0, namespaces.length - i).join(".")}.${name}`]),
       [name, ...context.imports.map(namespace => `${namespace}.${name}`)],
@@ -632,10 +654,10 @@ function indexHierarchy(sources: Source[]) {
     for (const scope of scopes) {
       const hits = [...new Set(scope)].flatMap(key => types.get(key) ?? []);
       if (!hits.length) continue;
-      if (hits.some(hit => contexts.get(hit.source)!.unsupported)) return { hits: [], blocked: true };
-      return { hits, blocked: false };
+      if (hits.some(hit => contexts.get(hit.source)!.unsupported)) return { hits: [], blocked: "conservative" };
+      return { hits };
     }
-    return { hits: [], blocked: false };
+    return { hits: [] };
   };
   const lookup = ({ source, owner }: Owner, reference: string): Owner | undefined => {
     if (!topLevel.has(owner)) return undefined;
@@ -658,7 +680,8 @@ const RECORD_KINDS = new Set(["record", "record class"]);
  * `imports` file → file by type use (spec 003): one edge per pair, evidence on the first use.
  * `EXTRACTED` when a use resolves to a single local type, `AMBIGUOUS` (one per candidate file) when
  * the first scope with hits has several; any `EXTRACTED` use of the pair wins. External types, uses
- * of the own file and blocked files (alias, several namespaces, conditional directives) emit nothing.
+ * of the own file and blocked files emit nothing: `blockedByAlias` for an alias, `blockedConservatively`
+ * for several namespaces, conditional directives or a hit in such a file.
  * Generic arguments count as uses at the same offset.
  * Returns the unresolved uses by reason (`stats.unresolvedTypeUses`).
  */
@@ -668,7 +691,8 @@ function emitTypeUseImports(
   fileId: (source: Source) => string,
   addEdge: (edge: GraphEdge) => void,
 ): Record<UnresolvedTypeUseReason, number> {
-  const unresolved: Record<UnresolvedTypeUseReason, number> = { externalType: 0, ambiguous: 0, blockedByAlias: 0 };
+  const unresolved: Record<UnresolvedTypeUseReason, number> =
+    { externalType: 0, ambiguous: 0, blockedByAlias: 0, blockedConservatively: 0 };
   for (const source of sources) {
     const pairs = new Map<Source, { offset: number; certain: boolean }>();
     const link = (target: Source, offset: number, certain: boolean) => {
@@ -681,7 +705,7 @@ function emitTypeUseImports(
       for (const candidate of candidates) {
         const { hits, blocked } = hierarchy.resolve(source, candidate);
         if (blocked) {
-          unresolved.blockedByAlias++;
+          unresolved[blocked === "alias" ? "blockedByAlias" : "blockedConservatively"]++;
           return;
         }
         if (!hits.length) continue;
