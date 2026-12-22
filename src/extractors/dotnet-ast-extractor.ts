@@ -20,6 +20,7 @@ import {
 import type { Extractor } from "../codegraph/ports.js";
 import { maskLiterals } from "./dotnet/mask-literals.js";
 import { extractDapperSql } from "./dotnet/dapper-sql.js";
+import { extractEfCoreMappings } from "./dotnet/ef-core.js";
 
 const CODE_EXTS = new Set([".cs"]);
 
@@ -1850,6 +1851,37 @@ export class DotnetAstExtractor implements Extractor {
       methods: source.methods.map(method => ({ ...method, id: methodId(source, method) })) })), this.options.dapperCommandMethods);
     for (const node of dapper.nodes) if (!nodeMap.has(node.id)) nodeMap.set(node.id, node);
     for (const edge of dapper.edges) addEdge(edge);
+    // Spec 004, slice 4: EF Core configurations → EXTRACTED maps_to (entity → table, property → column).
+    const ef = extractEfCoreMappings(sources, {
+      lookup: (source, cls, reference) => {
+        const hit = hierarchy.lookup({ source, owner: cls }, reference);
+        return hit && { source: hit.source, cls: hit.owner };
+      },
+      classId,
+      property: (entity, name) => {
+        const seen = new Set<ClassHit>();
+        for (let level: Owner | null | undefined = { source: entity.source, owner: entity.cls };
+          level && !seen.has(level.owner); level = hierarchy.baseOf(level)) {
+          seen.add(level.owner);
+          const target = properties.byOwner.get(level.owner)?.get(name);
+          if (target) return propertyId(target);
+        }
+        return undefined;
+      },
+    });
+    for (const node of ef.nodes) {
+      const known = nodeMap.get(node.id);
+      if (!known) nodeMap.set(node.id, node);
+      else {
+        if (node.owner) known.owner ??= node.owner;
+        if (node.columnType) known.columnType ??= node.columnType;
+      }
+    }
+    for (const edge of ef.edges) {
+      // A declared mapping supersedes the INFERRED `contains` the Dapper SQL may have added for the pair.
+      if (edge.kind === "contains") edgeMap.delete(JSON.stringify({ ...edge, provenance: "INFERRED" }));
+      addEdge(edge);
+    }
     const nodes = [...nodeMap.values()];
     const edges = [...edgeMap.values()];
     const withoutCalls = classifyMethodsWithoutCalls(sources, hierarchy, methodId, edges,

@@ -120,14 +120,15 @@ export function extractDapperSql(sources: DapperSource[], commandMethods: readon
       parseError: sampled(unparsed.parseError) } };
 }
 
-function lineAt(text: string, offset: number): number {
+/** 1-based line of `offset` in `text`. */
+export function lineAt(text: string, offset: number): number {
   let line = 1;
   for (let k = 0; k < offset; k++) if (text[k] === "\n") line++;
   return line;
 }
 
 /** Index of the delimiter closing `text[open]` (masked text), or -1. */
-function matching(text: string, open: number, o = "(", c = ")"): number {
+export function matching(text: string, open: number, o = "(", c = ")"): number {
   let depth = 0;
   for (let k = open; k < text.length; k++) {
     if (text[k] === o) depth++;
@@ -143,7 +144,7 @@ function bareCall(text: string, at: number): boolean {
 }
 
 /** Top-level argument spans of `(open, close)` in masked text. */
-function argumentSpans(text: string, open: number, close: number): Array<[number, number]> {
+export function argumentSpans(text: string, open: number, close: number): Array<[number, number]> {
   const spans: Array<[number, number]> = [];
   let depth = 0;
   let start = open + 1;
@@ -197,7 +198,7 @@ function operands(text: string, from: number, to: number): Array<[number, number
 }
 
 /** Decoded content of a non-interpolated C# string literal (raw text of the whole literal), else null. */
-function literalValue(raw: string): string | null {
+export function literalValue(raw: string): string | null {
   const t = raw.trim();
   if (/^"{3,}/.test(t)) {
     const quotes = t.match(/^"+/)![0].length;
@@ -270,7 +271,7 @@ function localDefinition(source: DapperSource, method: DapperSource["methods"][n
 }
 
 /** Initializer of a `const string` / `static readonly string` field of `cls`. */
-function constantField(source: DapperSource, cls: { bodyStart: number; bodyEnd: number }, name: string): { from: number; to: number } | null {
+export function constantField(source: Pick<DapperSource, "text">, cls: { bodyStart: number; bodyEnd: number }, name: string): { from: number; to: number } | null {
   const body = source.text.slice(cls.bodyStart, cls.bodyEnd);
   const re = new RegExp(String.raw`\b(?:const|static\s+readonly|readonly\s+static)\s+(?:string|String)\s+${name}\s*=(?!=)`);
   const m = body.match(re);

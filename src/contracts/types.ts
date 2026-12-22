@@ -87,6 +87,8 @@ export type GraphNode = {
   owner?: string;
   /** `table` only: whether the object is a table or a view, when known. */
   objectType?: "table" | "view";
+  /** `column` only: database type as written in a literal EF Core `HasColumnType` (`NUMBER(10)`), when known. */
+  columnType?: string;
   /** `property` only: declared type as written in source, whitespace removed (`List<Item>`, `int?`). */
   declaredType?: string;
 };
