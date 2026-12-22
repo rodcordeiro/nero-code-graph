@@ -18,6 +18,7 @@ import {
 } from "../contracts/types.js";
 import type { Extractor } from "../codegraph/ports.js";
 import { maskLiterals } from "./dotnet/mask-literals.js";
+import { extractDapperSql } from "./dotnet/dapper-sql.js";
 
 const CODE_EXTS = new Set([".cs"]);
 
@@ -35,6 +36,11 @@ export type DotnetAstExtractorOptions = {
    * {@link DEFAULT_TEST_PATH_MAX_DEPTH}.
    */
   testPathMaxDepth?: number;
+  /**
+   * Local wrapper methods whose command argument is Dapper SQL (spec 004), besides the `Query*` /
+   * `Execute*` families and `CommandDefinition`. The argument named `sql`/`commandText`, else the first.
+   */
+  dapperCommandMethods?: string[];
 };
 
 /** Default maximum depth of the test-reach BFS (hypothesis: no configured depth existed before). */
@@ -1577,6 +1583,11 @@ export class DotnetAstExtractor implements Extractor {
       }
     }
     for (const { edge } of requestDispatches.values()) addEdge(edge);
+    // Spec 004, slice 5: Dapper SQL → table/column nodes and INFERRED reads/writes.
+    const dapper = extractDapperSql(sources.map(source => ({ ...source,
+      methods: source.methods.map(method => ({ ...method, id: methodId(source, method) })) })), this.options.dapperCommandMethods);
+    for (const node of dapper.nodes) if (!nodeMap.has(node.id)) nodeMap.set(node.id, node);
+    for (const edge of dapper.edges) addEdge(edge);
     const nodes = [...nodeMap.values()];
     const edges = [...edgeMap.values()];
     const withoutCalls = classifyMethodsWithoutCalls(sources, hierarchy, methodId, edges,
@@ -1588,6 +1599,7 @@ export class DotnetAstExtractor implements Extractor {
         namespaceImportsSkipped, unresolvedTypeUses,
         dispatchLinks: edges.filter(edge => edge.kind === "dispatches").length, ...withoutCalls,
         productionMethodsWithoutTestPath: productionMethodsWithoutTestPath(nodes, edges,
-          this.options.testPathMaxDepth ?? DEFAULT_TEST_PATH_MAX_DEPTH) } };
+          this.options.testPathMaxDepth ?? DEFAULT_TEST_PATH_MAX_DEPTH),
+        unparsedSql: dapper.unparsedSql } };
   }
 }

@@ -130,6 +130,13 @@ export type UnresolvedCallReason =
  */
 export type UnresolvedTypeUseReason = "externalType" | "ambiguous" | "blockedByAlias" | "blockedConservatively";
 
+/**
+ * Why Dapper SQL produced no edge (spec 004): built at run time (concatenation with non-literals,
+ * interpolation, `StringBuilder`), not a DML statement (procedure name, DDL), or not closed by the
+ * tolerant parser.
+ */
+export type UnparsedSqlReason = "dynamic" | "unsupportedStatement" | "parseError";
+
 /** Why a method has no incoming `calls`/`dispatches` (spec 002). */
 export type MethodWithoutCallsReason =
   | "entrypoint"
@@ -178,6 +185,8 @@ export type GraphStats = {
     /** Maximum BFS depth used (hops from a test method). */
     depth: number;
   };
+  /** Dapper SQL command arguments with no `reads`/`writes` edge, by reason; sample ids are calling methods. */
+  unparsedSql?: Record<UnparsedSqlReason, SampledCount>;
 };
 
 export type StorageLocation = {
