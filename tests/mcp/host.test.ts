@@ -8,7 +8,7 @@ import {
 } from "../../src/codegraph/index.js";
 import { DotnetAstExtractor } from "../../src/extractors/dotnet-ast-extractor.js";
 import { z } from "zod";
-import { CodeGraphMcpHost, neighborsSchema, querySchema } from "../../src/mcp/host.js";
+import { CodeGraphMcpHost, neighborsSchema, pathSchema, querySchema } from "../../src/mcp/host.js";
 
 const goldenPath = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -80,6 +80,21 @@ describe("MCP host cg_* tools", () => {
     expect(JSON.parse(neighbors.content[0].text).payload.hops).toEqual([]);
     const query = await h.cg_query_graph({ question: "PlaceOrder", attributeFilter: [{ name: "HttpGet" }] });
     expect(JSON.parse(query.content[0].text).payload.matchedNodeIds).toEqual([]);
+  });
+
+  it("accepts direction and relationFilter on shortest path, and forwards them", async () => {
+    const schema = z.object(pathSchema);
+    expect(schema.safeParse({ sourceId: "a", targetId: "b", direction: "both", relationFilter: ["reads"] }).success).toBe(true);
+    expect(schema.safeParse({ sourceId: "a", targetId: "b", direction: "incoming" }).success).toBe(false);
+    const h = host(true);
+    await h.cg_generate_graph({});
+    const callee = "method:src/orders/OrderService.ts#PlaceOrder";
+    const caller = "method:src/api/OrdersController.ts#create";
+    const directed = await h.cg_shortest_path({ sourceId: callee, targetId: caller });
+    expect(JSON.parse(directed.content[0].text).payload).toEqual({ error: "path_not_found" });
+    const both = await h.cg_shortest_path({ sourceId: callee, targetId: caller, direction: "both", relationFilter: ["calls"] });
+    expect(JSON.parse(both.content[0].text).payload.hops.map((hop: { from: string; to: string }) => `${hop.from} -> ${hop.to}`))
+      .toEqual([`${caller} -> ${callee}`]);
   });
 
   it("refuses generate when mutations disabled", async () => {

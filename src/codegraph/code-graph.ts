@@ -110,6 +110,16 @@ export type QueryOptions = {
   allowStale?: boolean;
 };
 
+/**
+ * Options of `shortestPath` (spec 004, story 28). `direction: "both"` walks every edge in either
+ * sense (data lineage: `reads`/`writes` point from the method to the property); the hops keep the
+ * original edge's `from`/`to`. `relationFilter` restricts the edge kinds walked.
+ */
+export type ShortestPathOptions = QueryOptions & {
+  direction?: "outgoing" | "both";
+  relationFilter?: EdgeKind[];
+};
+
 export const DEFAULT_QUERY_LIMIT = 25;
 export const MAX_QUERY_LIMIT = 100;
 
@@ -311,20 +321,31 @@ export class CodeGraph {
     return { envelope, payload: { hops } };
   }
 
+  /**
+   * Shortest path (BFS, fewest hops) from `sourceId` to `targetId`. Directed by default; with
+   * `direction: "both"` an edge can be walked against its sense, and the hop still reports the
+   * edge as stored. `relationFilter` limits the edge kinds. `path_not_found` when unreachable.
+   */
   async shortestPath(
     sourceId: string,
     targetId: string,
-    options?: QueryOptions,
+    options?: ShortestPathOptions,
   ): Promise<QueryResponse<{ hops: QueryHop[] } | { error: string }>> {
     const doc = await this.requireDoc();
     const envelope = await this.envelope(doc);
     const blocked = this.refuseIfStale(envelope, options?.allowStale);
     if (blocked) return blocked;
-    const adj = new Map<string, GraphEdge[]>();
+    const both = options?.direction === "both";
+    const adj = new Map<string, { next: string; edge: GraphEdge }[]>();
+    const link = (at: string, next: string, edge: GraphEdge) => {
+      const list = adj.get(at) ?? [];
+      list.push({ next, edge });
+      adj.set(at, list);
+    };
     for (const edge of doc.edges) {
-      const list = adj.get(edge.from) ?? [];
-      list.push(edge);
-      adj.set(edge.from, list);
+      if (options?.relationFilter && !options.relationFilter.includes(edge.kind)) continue;
+      link(edge.from, edge.to, edge);
+      if (both) link(edge.to, edge.from, edge);
     }
     const queue: string[] = [sourceId];
     const prev = new Map<string, { from: string; edge: GraphEdge }>();
@@ -332,11 +353,11 @@ export class CodeGraph {
     while (queue.length > 0) {
       const cur = queue.shift()!;
       if (cur === targetId) break;
-      for (const edge of adj.get(cur) ?? []) {
-        if (seen.has(edge.to)) continue;
-        seen.add(edge.to);
-        prev.set(edge.to, { from: cur, edge });
-        queue.push(edge.to);
+      for (const { next, edge } of adj.get(cur) ?? []) {
+        if (seen.has(next)) continue;
+        seen.add(next);
+        prev.set(next, { from: cur, edge });
+        queue.push(next);
       }
     }
     if (sourceId !== targetId && !prev.has(targetId)) {

@@ -193,7 +193,7 @@ describe("dotnet-ast alias de coluna do SQL para propriedade (spec 004, fatia 6)
     expect(await mapsTo(cg, "column:CLIENTE.NOME")).toEqual([]);
   });
 
-  it("linhagem: coluna da view → DTO → método que copia → entidade → coluna gravada pelo INSERT", async () => {
+  it("linhagem: caminho único da coluna da view até a coluna gravada pelo INSERT com direction both", async () => {
     const cg = await graph({
       ...projecao,
       "CupomItem.cs": `namespace App.Data;
@@ -213,20 +213,21 @@ public class CupomService {
   }
 }`,
     });
-    const path = async (from: string, to: string) => {
-      const res = (await cg.shortestPath(from, to)).payload;
-      if (!("hops" in res)) throw new Error(res.error);
-      return res.hops.map(hop => `${hop.kind} ${hop.provenance} ${hop.to}`);
-    };
-    const copiar = "method:CupomService.cs#Copiar";
+    const res = (await cg.shortestPath("column:VW_CASADINHA_BIN.CASADINHA_BIN", "column:CUPOM_ITEM.COD_CASADINHA_BIN", {
+      direction: "both",
+      relationFilter: ["maps_to", "reads", "writes", "calls"],
+    })).payload;
+    if (!("hops" in res)) throw new Error(res.error);
 
-    expect(await path("column:VW_CASADINHA_BIN.CASADINHA_BIN", "property:BinDto.cs#BinDto.CasadinhaBin"))
-      .toEqual(["maps_to INFERRED property:BinDto.cs#BinDto.CasadinhaBin"]);
-    expect(await path(copiar, "property:BinDto.cs#BinDto.CasadinhaBin")).toEqual(["reads EXTRACTED property:BinDto.cs#BinDto.CasadinhaBin"]);
-    expect(await path(copiar, "property:CupomItem.cs#CupomItem.CodCasadinhaBin")).toEqual(["writes EXTRACTED property:CupomItem.cs#CupomItem.CodCasadinhaBin"]);
-    expect(await path(copiar, "column:CUPOM_ITEM.COD_CASADINHA_BIN")).toEqual([
-      "calls EXTRACTED method:CupomRepository.cs#Inserir",
-      "writes INFERRED column:CUPOM_ITEM.COD_CASADINHA_BIN",
+    // Each hop keeps the original edge's direction: reads/writes still go method → property.
+    expect(res.hops.map(hop => `${hop.from} -${hop.kind} ${hop.provenance}-> ${hop.to}`)).toEqual([
+      "column:VW_CASADINHA_BIN.CASADINHA_BIN -maps_to INFERRED-> property:BinDto.cs#BinDto.CasadinhaBin",
+      "method:CupomService.cs#Copiar -reads EXTRACTED-> property:BinDto.cs#BinDto.CasadinhaBin",
+      "method:CupomService.cs#Copiar -calls EXTRACTED-> method:CupomRepository.cs#Inserir",
+      "method:CupomRepository.cs#Inserir -writes INFERRED-> column:CUPOM_ITEM.COD_CASADINHA_BIN",
     ]);
+    // Without direction the search stays directed: nothing leaves a property node.
+    expect((await cg.shortestPath("column:VW_CASADINHA_BIN.CASADINHA_BIN", "column:CUPOM_ITEM.COD_CASADINHA_BIN")).payload)
+      .toEqual({ error: "path_not_found" });
   });
 });

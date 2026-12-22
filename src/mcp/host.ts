@@ -141,14 +141,22 @@ export class CodeGraphMcpHost {
     }
   }
 
+  /**
+   * Shortest path between two node ids. `direction: "both"` walks edges in either sense (lineage
+   * through `reads`/`writes`); hops keep the stored edge. `relationFilter` limits the edge kinds.
+   */
   async cg_shortest_path(args: {
     sourceId: string;
     targetId: string;
+    direction?: "outgoing" | "both";
+    relationFilter?: EdgeKind[];
     allowStale?: boolean;
   }) {
     try {
       return jsonResult(
         await this.cg.shortestPath(args.sourceId, args.targetId, {
+          direction: args.direction,
+          relationFilter: args.relationFilter,
           allowStale: args.allowStale,
         }),
       );
@@ -157,6 +165,14 @@ export class CodeGraphMcpHost {
     }
   }
 }
+
+/** Edge kinds accepted by relation filters. */
+const relationFilterSchema = z
+  .array(z.enum([
+    "imports", "imports_from", "calls", "contains", "method",
+    "inherits", "implements", "dispatches", "reads", "writes", "maps_to",
+  ]))
+  .optional();
 
 /** Test-code filter (spec 003): production only, test only, or both (default). */
 const testCodeFilterSchema = z.enum(["production", "test", "both"]).optional();
@@ -193,12 +209,7 @@ export const nodeSchema = {
 export const neighborsSchema = {
   nodeId: z.string(),
   direction: z.enum(["outgoing", "incoming", "both"]).optional(),
-  relationFilter: z
-    .array(z.enum([
-      "imports", "imports_from", "calls", "contains", "method",
-      "inherits", "implements", "dispatches", "reads", "writes", "maps_to",
-    ]))
-    .optional(),
+  relationFilter: relationFilterSchema,
   provenanceFilter: z
     .array(z.enum(["EXTRACTED", "INFERRED", "AMBIGUOUS"]))
     .optional(),
@@ -210,5 +221,10 @@ export const neighborsSchema = {
 export const pathSchema = {
   sourceId: z.string(),
   targetId: z.string(),
+  direction: z
+    .enum(["outgoing", "both"])
+    .optional()
+    .describe("outgoing (default) = directed; both = walk edges in either sense (data lineage), hops keep the stored edge."),
+  relationFilter: relationFilterSchema,
   allowStale: z.boolean().optional(),
 };
