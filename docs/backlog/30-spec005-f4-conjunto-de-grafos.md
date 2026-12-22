@@ -20,7 +20,7 @@
 - Strict freshness: algum grafo stale (ou sem artefato) → `{ error: "graph_stale", staleRepoKeys }` com os envelopes; `allowStale` libera. Sem strict, grafo sem artefato aparece com `exists: false` e é pulado.
 - Nenhuma resposta traz o `root`: só `repoKey` e caminhos relativos da evidência. O erro de allowlist sai na inicialização (stderr), nomeando o `repoKey`.
 - **Desvios / limites:**
-  - `boundaryName` ausente em `table` (ticket 29 ainda fora da base): cai no id sem o prefixo `table:` (mesmo valor pelo ADR-0007). Testes usam só tabelas Dapper; canais entram quando o 28 estiver na base.
+  - `boundaryName` ausente em `table` (artefatos anteriores ao ticket 29, já mesclado na base): cai no id sem o prefixo `table:` (mesmo valor pelo ADR-0007). Testes usam só tabelas Dapper; canais entram quando o 28 estiver na base.
   - Casamento por nome sem distinção de maiúsculas; `AMBIGUOUS` só quando um lado tem destino (`destino/nome`) e o outro não. Owner de tabela vem como campo do ponto, sem afetar a proveniência da consulta (o hop `crosses_boundary` com owner é do 31).
   - O envelope do conjunto usa o `repoKey` do conjunto (não o `target.repoKey` do artefato) e acrescenta `exists`, `extractorId`, `extractorVersion`.
   - Sem tool de rebuild por membro do conjunto: cada checkout gera o próprio artefato (sessão própria ou `cg_generate_graph`).
