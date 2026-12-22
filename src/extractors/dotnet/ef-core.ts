@@ -1,4 +1,4 @@
-import { makeNodeId } from "../../contracts/node-id.js";
+import { boundaryNameFromId, makeNodeId } from "../../contracts/node-id.js";
 import type { GraphEdge, GraphNode } from "../../contracts/types.js";
 import { argumentSpans, constantField, lineAt, literalValue, matching, splitTopLevel } from "./csharp-text.js";
 
@@ -70,7 +70,7 @@ export function extractEfCoreMappings<C extends EfClass, S extends EfSource<C>>(
         const evidence = { file: source.path, line: lineAt(source.text, call.at) };
         const id = makeNodeId({ kind: "table", symbol: name });
         const node: GraphNode = nodes.get(id) ?? { id, kind: "table", name: name.toUpperCase(),
-          boundaryName: id.slice("table:".length), location: evidence };
+          boundaryName: boundaryNameFromId(id), location: evidence };
         if (owner && !node.owner) node.owner = owner;
         nodes.set(id, node);
         addEdge({ from: resolver.classId(entity.source, entity.cls), to: id, kind: "maps_to", provenance: "EXTRACTED", evidence });

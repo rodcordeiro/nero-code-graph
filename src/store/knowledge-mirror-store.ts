@@ -1,5 +1,6 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { boundaryNameOf } from "../contracts/node-id.js";
 import type { GraphDocument } from "../contracts/types.js";
 import type { GraphStore } from "../codegraph/ports.js";
 import {
@@ -53,8 +54,8 @@ export type CodeGraphManifest = {
 export function manifestBoundaryNames(doc: GraphDocument): CodeGraphManifest["boundaryNames"] {
   const names = { channel: new Set<string>(), table: new Set<string>() };
   for (const node of doc.nodes) {
-    if (node.kind !== "channel" && node.kind !== "table") continue;
-    names[node.kind].add(node.boundaryName ?? node.id.slice(node.kind.length + 1));
+    const name = boundaryNameOf(node);
+    if (name !== null) names[node.kind as "channel" | "table"].add(name);
   }
   if (names.channel.size === 0 && names.table.size === 0) return undefined;
   return { channels: [...names.channel].sort(), tables: [...names.table].sort() };

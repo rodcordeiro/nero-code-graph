@@ -12,6 +12,7 @@ import { DotnetAstExtractor } from "../../src/extractors/dotnet-ast-extractor.js
 import { z } from "zod";
 import { CodeGraphMcpHost, neighborsSchema, pathSchema, querySchema } from "../../src/mcp/host.js";
 import { openGraphSet } from "../../src/mcp/graph-set.js";
+import { PathSecurityError } from "../../src/store/project-artifact-store.js";
 
 const goldenPath = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -435,12 +436,19 @@ describe("MCP host graph set (spec 005, ADR-0007)", () => {
       .toEqual(["vendas true", "faturamento false"]);
   });
 
-  it("refuses a checkout outside the allowlist, naming its repoKey", () => {
+  it("refuses a checkout outside the allowlist, naming its repoKey without the path", () => {
     const allowed = mkdtempSync(join(tmpdir(), "ncg-set-allowed-"));
     const outside = mkdtempSync(join(tmpdir(), "ncg-set-outside-"));
     parents.push(allowed, outside);
-    expect(() => openGraphSet([{ repoKey: "fora", root: outside }], { allowedRoots: [allowed], env: {} }))
-      .toThrow(/graph set checkout 'fora' refused: bound root not in allowlist/);
+    let refused: unknown;
+    try {
+      openGraphSet([{ repoKey: "fora", root: outside }], { allowedRoots: [allowed], env: {} });
+    } catch (e) {
+      refused = e;
+    }
+    expect(refused).toBeInstanceOf(PathSecurityError);
+    expect((refused as Error).message).toBe("graph set checkout 'fora' refused: bound root not in allowlist");
+    expect((refused as Error).cause).toBeInstanceOf(PathSecurityError);
   });
 
   it("with strict freshness refuses the set when any graph is stale, unless allowStale", async () => {

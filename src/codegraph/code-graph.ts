@@ -15,6 +15,7 @@ import {
   type StorageMode,
 } from "../contracts/types.js";
 import { normalizeAttributeName } from "../contracts/attribute-name.js";
+import { shortestSteps } from "./path.js";
 import type { Extractor, GraphStore } from "./ports.js";
 
 export type CodeGraphOptions = {
@@ -349,36 +350,18 @@ export class CodeGraph {
       link(edge.from, edge.to, edge);
       if (both) link(edge.to, edge.from, edge);
     }
-    const queue: string[] = [sourceId];
-    const prev = new Map<string, { from: string; edge: GraphEdge }>();
-    const seen = new Set<string>([sourceId]);
-    while (queue.length > 0) {
-      const cur = queue.shift()!;
-      if (cur === targetId) break;
-      for (const { next, edge } of adj.get(cur) ?? []) {
-        if (seen.has(next)) continue;
-        seen.add(next);
-        prev.set(next, { from: cur, edge });
-        queue.push(next);
-      }
-    }
-    if (sourceId !== targetId && !prev.has(targetId)) {
+    const steps = shortestSteps<string, GraphEdge>(sourceId, (id) => id, (id) => id === targetId,
+      (id) => (adj.get(id) ?? []).map(({ next, edge }) => ({ state: next, step: edge })));
+    if (steps === null) {
       return { envelope, payload: { error: "path_not_found" } };
     }
-    const hops: QueryHop[] = [];
-    let walk = targetId;
-    while (walk !== sourceId) {
-      const step = prev.get(walk);
-      if (!step) break;
-      hops.unshift({
-        from: step.edge.from,
-        to: step.edge.to,
-        kind: step.edge.kind,
-        provenance: step.edge.provenance,
-        evidence: step.edge.evidence,
-      });
-      walk = step.from;
-    }
+    const hops: QueryHop[] = steps.map((edge) => ({
+      from: edge.from,
+      to: edge.to,
+      kind: edge.kind,
+      provenance: edge.provenance,
+      evidence: edge.evidence,
+    }));
     return { envelope, payload: { hops } };
   }
 

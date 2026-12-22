@@ -1,4 +1,4 @@
-import { makeNodeId } from "../../contracts/node-id.js";
+import { boundaryNameFromId, makeNodeId } from "../../contracts/node-id.js";
 import {
   SAMPLE_LIMIT,
   type GraphEdge,
@@ -118,7 +118,7 @@ export function extractMessaging(sources: MessagingSource[], extraMethods: reado
         }
         const destination = destinationOf(ctx, spans.filter(([a]) => a !== nameSpan.label));
         const id = makeNodeId({ kind: "channel", symbol: destination ? `${destination}/${name.value}` : name.value });
-        const boundaryName = id.slice("channel:".length);
+        const boundaryName = boundaryNameFromId(id);
         const evidence = { file: source.path, line: lineAt(source.text, at) };
         if (!nodes.has(id)) nodes.set(id, { id, kind: "channel", name: boundaryName, location: evidence, boundaryName });
         const edge: GraphEdge = { from: method.id, to: id, kind: api.relation, provenance: "INFERRED", evidence };

@@ -9,8 +9,8 @@ export const DEFAULT_GRAPH_FILE = "graph.json";
 
 export class PathSecurityError extends Error {
   readonly category = "Security";
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "PathSecurityError";
   }
 }

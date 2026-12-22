@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { MAX_QUERY_LIMIT, type AttributeFilter, type CodeGraph, type TestCodeFilter } from "../codegraph/code-graph.js";
 import type { EdgeKind, Provenance } from "../contracts/types.js";
-import type { GraphSet } from "./graph-set.js";
+import type { GraphSet } from "../codegraph/graph-set.js";
 
 export type McpHostOptions = {
   codeGraph: CodeGraph;
@@ -63,8 +63,7 @@ export class CodeGraphMcpHost {
    */
   async cg_list_graph_set() {
     if (!this.graphSet) return errorResult("graph_set_not_configured");
-    const [graphs, indicators] = await Promise.all([this.graphSet.list(), this.graphSet.indicators()]);
-    return jsonResult({ graphs, indicators });
+    return jsonResult(await this.graphSet.overview());
   }
 
   /**

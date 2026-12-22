@@ -1,4 +1,4 @@
-import type { NodeKind } from "./types.js";
+import type { GraphNode, NodeKind } from "./types.js";
 
 /** Node kinds whose id carries no file path (ADR-0006, ADR-0007). */
 export type DataStoreNodeKind = "table" | "column" | "channel";
@@ -66,6 +66,31 @@ export function parseNodeId(id: string): NodeIdParts {
     relativePath: id.slice(colon + 1, hash),
     symbol: id.slice(hash + 1),
   };
+}
+
+/**
+ * Boundary name carried by a `table`/`channel` id (ADR-0007): the id without the `kind:` prefix
+ * (`table:PEDIDO` → `PEDIDO`, `channel:intranet/x_in` → `intranet/x_in`).
+ * @throws when the id is not of a `table` or `channel` node.
+ */
+export function boundaryNameFromId(id: string): string {
+  const parts = parseNodeId(id);
+  if (parts.kind !== "table" && parts.kind !== "channel") throw new Error(`Node.id is not a boundary point: ${id}`);
+  return parts.symbol;
+}
+
+/**
+ * Boundary name of a node: its `boundaryName` for `table`/`channel`, or `boundaryNameFromId` for
+ * artifacts that predate the attribute (same value by ADR-0007); `null` for any other kind.
+ */
+export function boundaryNameOf(node: Pick<GraphNode, "id" | "kind" | "boundaryName">): string | null {
+  if (node.kind !== "table" && node.kind !== "channel") return null;
+  return node.boundaryName ?? boundaryNameFromId(node.id);
+}
+
+/** Name part of a boundary name without its destination: the segment after the last `/` (`intranet/x_in` → `x_in`). */
+export function boundaryBaseName(boundaryName: string): string {
+  return boundaryName.slice(boundaryName.lastIndexOf("/") + 1);
 }
 
 /**
