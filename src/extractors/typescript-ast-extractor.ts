@@ -5,6 +5,7 @@ import { GRAPH_SCHEMA_VERSION, type GraphDocument } from "../contracts/types.js"
 import { collectCalls } from "./typescript/calls.js";
 import { GraphDraft, type SourceUnit } from "./typescript/graph-draft.js";
 import { collectImports } from "./typescript/imports.js";
+import { collectMethodGroups } from "./typescript/method-group.js";
 import { collectNodes } from "./typescript/nodes.js";
 import { createBoundProgram, fingerprintTsSources, listTsFiles, rel } from "./typescript/program.js";
 
@@ -55,6 +56,7 @@ export class TypescriptAstExtractor implements Extractor {
       collectNodes(unit, draft, checker);
     }
     for (const unit of units) collectCalls(unit, draft, checker, importedBy.get(unit)!);
+    for (const unit of units) collectMethodGroups(unit, draft, checker);
 
     const { nodes, edges } = draft;
     return {
@@ -66,7 +68,11 @@ export class TypescriptAstExtractor implements Extractor {
       extractorVersion: this.version,
       nodes,
       edges,
-      stats: { nodeCount: nodes.length, edgeCount: edges.length },
+      stats: {
+        nodeCount: nodes.length,
+        edgeCount: edges.length,
+        dispatchLinks: edges.filter((edge) => edge.kind === "dispatches").length,
+      },
     };
   }
 }
