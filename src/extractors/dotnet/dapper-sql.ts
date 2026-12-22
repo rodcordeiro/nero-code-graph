@@ -24,6 +24,12 @@ export type DapperSource = {
   methods: Array<{ id: string; owner: { name: string; bodyStart: number; bodyEnd: number }; bodyStart: number; bodyEnd: number }>;
 };
 
+/**
+ * Properties of a local type keyed by lower-case name (value: property node id), or null when
+ * `typeName` does not resolve to a single local type from the source at `sourcePath`.
+ */
+export type ProjectedProperties = (sourcePath: string, typeName: string) => ReadonlyMap<string, string> | null;
+
 /** Data nodes, `reads`/`writes` edges and `unparsedSql` counts found in Dapper SQL. */
 export type DapperSqlResult = {
   nodes: GraphNode[];
@@ -34,7 +40,9 @@ export type DapperSqlResult = {
 type Access = "reads" | "writes";
 type TableRef = { name: string; owner?: string; access: Access };
 type ColumnRef = { table: string; column: string; access: Access };
-type Parsed = { ok: true; tables: TableRef[]; columns: ColumnRef[] } | { ok: false; reason: Exclude<UnparsedSqlReason, "dynamic"> };
+/** A column projected under an alias in a SELECT list (`v.COL Alias`, `v.COL AS Alias`). */
+type Projection = { table: string; column: string; alias: string };
+type Parsed = { ok: true; tables: TableRef[]; columns: ColumnRef[]; projections: Projection[] } | { ok: false; reason: Exclude<UnparsedSqlReason, "dynamic"> };
 /** SQL text of a command argument: static text, built at run time, or not recognizably SQL. */
 type SqlText = { kind: "static"; sql: string } | { kind: "dynamic" } | { kind: "unknown" };
 
@@ -50,9 +58,13 @@ type SqlText = { kind: "static"; sql: string } | { kind: "dynamic" } | { kind: "
  * @param sources C# sources with their classes and methods (method ids already built).
  * @param commandMethods extra method names treated as SQL commands (local wrappers), besides the
  *   `Query*`/`Execute*` families and `CommandDefinition`.
+ * @param projectedProperties properties of the local type named `typeName` as seen from the source at
+ *   `sourcePath`, keyed by lower-case name (value: property node id); null when the type is not one
+ *   unique local type. Used for the `maps_to` column → property of aliased SELECT columns (`Query<T>`).
  * @returns nodes, edges and the `unparsedSql` block (every reason present, with up to `SAMPLE_LIMIT` method ids).
  */
-export function extractDapperSql(sources: DapperSource[], commandMethods: readonly string[] = []): DapperSqlResult {
+export function extractDapperSql(sources: DapperSource[], commandMethods: readonly string[] = [],
+  projectedProperties: ProjectedProperties = () => null): DapperSqlResult {
   const nodes = new Map<string, GraphNode>();
   const edges = new Map<string, GraphEdge>();
   const unparsed: Record<UnparsedSqlReason, { count: number; ids: Set<string> }> = {
@@ -60,7 +72,7 @@ export function extractDapperSql(sources: DapperSource[], commandMethods: readon
   };
   const extra = new Set(commandMethods);
   const isCommand = (name: string) => extra.has(name) || DEFAULT_DAPPER_COMMAND_PREFIXES.some(prefix => name.startsWith(prefix));
-  const callRe = /(\.\s*)?\b([A-Za-z_]\w*)\s*(?:<[^;{}()]*>)?\s*\(/g;
+  const callRe = /(\.\s*)?\b([A-Za-z_]\w*)\s*(?:<([^;{}()]*)>)?\s*\(/g;
   for (const source of sources) {
     for (const method of source.methods) {
       const body = source.text.slice(method.bodyStart, method.bodyEnd);
@@ -90,6 +102,17 @@ export function extractDapperSql(sources: DapperSource[], commandMethods: readon
           continue;
         }
         const evidence = { file: source.path, line: lineAt(source.text, at) };
+        // Spec 004 slice 6: `Query<T>` (or `Query<T>(new CommandDefinition(...))`) projects aliases onto T.
+        const projected = (commandDefinition ? enclosingTypeArgument(source.text, at) : m[3])?.trim();
+        const targets = projected && /^[A-Za-z_][\w.]*$/.test(projected) && parsed.projections.length
+          ? projectedProperties(source.path, projected) : null;
+        for (const projection of targets ? parsed.projections : []) {
+          const property = targets!.get(projection.alias.toLowerCase());
+          if (!property) continue;
+          const from = makeNodeId({ kind: "column", symbol: `${projection.table}.${projection.column}` });
+          const edge: GraphEdge = { from, to: property, kind: "maps_to", provenance: "INFERRED", evidence };
+          edges.set(JSON.stringify(edge), edge);
+        }
         for (const table of parsed.tables) {
           const id = makeNodeId({ kind: "table", symbol: table.name });
           const node: GraphNode = nodes.get(id) ?? { id, kind: "table", name: table.name.toUpperCase(), location: evidence,
@@ -134,6 +157,12 @@ function matching(text: string, open: number, o = "(", c = ")"): number {
     else if (text[k] === c && --depth === 0) return k;
   }
   return -1;
+}
+
+/** Single type argument of the call whose first argument starts with the `new CommandDefinition` at `at`. */
+function enclosingTypeArgument(text: string, at: number): string | undefined {
+  return text.slice(Math.max(0, at - 200), at)
+    .match(/\b[A-Za-z_]\w*\s*<\s*([A-Za-z_][\w.]*)\s*>\s*\(\s*(?:[A-Za-z_]\w*\s*:\s*)?new\s+(?:Dapper\s*\.\s*)?$/)?.[1];
 }
 
 /** Whether an unqualified name at `at` is an invocation (not a declaration such as `Task<int> Query(`). */
@@ -386,6 +415,7 @@ function parseSql(sql: string): Parsed {
   }
   const tables: TableRef[] = [];
   const columns: ColumnRef[] = [];
+  const projections: Projection[] = [];
   let any = false;
   for (const statement of statements) {
     if (!statement.length) continue;
@@ -394,13 +424,14 @@ function parseSql(sql: string): Parsed {
     if (!result) return { ok: false, reason: "parseError" };
     tables.push(...result.tables);
     columns.push(...result.columns);
+    projections.push(...result.projections);
     any = true;
   }
-  return any ? { ok: true, tables, columns } : { ok: false, reason: "parseError" };
+  return any ? { ok: true, tables, columns, projections } : { ok: false, reason: "parseError" };
 }
 
 /** Tables (with aliases) and columns of one DML statement; null when a table position is empty. */
-function parseStatement(tokens: Token[]): { tables: TableRef[]; columns: ColumnRef[] } | null {
+function parseStatement(tokens: Token[]): { tables: TableRef[]; columns: ColumnRef[]; projections: Projection[] } | null {
   const tables: TableRef[] = [];
   const aliases = new Map<string, string>();
   const consumed = new Set<number>();
@@ -461,6 +492,9 @@ function parseStatement(tokens: Token[]): { tables: TableRef[]; columns: ColumnR
   const distinct = [...new Set(tables.map(t => t.name))];
   const target = mergeTarget ?? writeTarget;
   const columns: ColumnRef[] = [];
+  const projections: Projection[] = [];
+  /** Token index → column it resolved to, for SELECT items made of a single column. */
+  const selectItems = new Map<number, ColumnRef>();
   type Clause = "select" | "where" | "set" | "insertCols" | "other";
   let clause: Clause = "other";
   let parenDepth = 0;
@@ -490,7 +524,12 @@ function parseStatement(tokens: Token[]): { tables: TableRef[]; columns: ColumnR
     if (!isName(t) || consumed.has(i) || tokens[i + 1]?.text === "(") continue;
     const prev = tokens[i - 1];
     // Column alias in the SELECT list (`expr AS alias`, `expr alias`).
-    if (clause === "select" && (isKeyword(prev, "as") || isName(prev) || prev?.kind === "number" || prev?.text === ")" || isKeyword(prev, "end") || prev?.text === "*")) continue;
+    if (clause === "select" && (isKeyword(prev, "as") || isName(prev) || prev?.kind === "number" || prev?.text === ")" || isKeyword(prev, "end") || prev?.text === "*")) {
+      // Alias of a bare column item (`v.COL Alias` / `v.COL AS Alias`): candidate for the projected property.
+      const projected = selectItems.get(isKeyword(prev, "as") ? i - 2 : i - 1);
+      if (projected) projections.push({ table: projected.table, column: projected.column, alias: t.text });
+      continue;
+    }
     const parts = t.text.split(".");
     let table: string | undefined;
     let column: string;
@@ -506,7 +545,10 @@ function parseStatement(tokens: Token[]): { tables: TableRef[]; columns: ColumnR
     }
     const setTarget = clause === "set" && tokens[i + 1]?.text === "=" && (isKeyword(prev, "set") || prev?.text === ",");
     const access: Access = clause === "insertCols" || setTarget ? "writes" : "reads";
-    columns.push({ table, column: column.toUpperCase(), access });
+    const ref: ColumnRef = { table, column: column.toUpperCase(), access };
+    columns.push(ref);
+    const itemStart = isKeyword(prev, "select") || isKeyword(prev, "distinct") || prev?.text === ",";
+    if (clause === "select" && parenDepth === 0 && itemStart) selectItems.set(i, ref);
   }
-  return { tables, columns };
+  return { tables, columns, projections };
 }

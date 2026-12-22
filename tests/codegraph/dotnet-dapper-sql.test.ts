@@ -156,3 +156,77 @@ public class Banco {
     ]);
   });
 });
+
+/** `maps_to` hops leaving a column as `provenance target line`, sorted. */
+async function mapsTo(cg: CodeGraph, column: string): Promise<string[]> {
+  const res = await cg.getNeighbors({ nodeId: column, direction: "outgoing", relationFilter: ["maps_to"] });
+  if (!("hops" in res.payload)) throw new Error("missing hops");
+  return res.payload.hops.map(hop => `${hop.provenance} ${hop.to} ${hop.evidence?.line}`).sort();
+}
+
+const projecao = {
+  ...repository(`  public void Bins() {
+    _db.QueryAsync<BinDto>("SELECT v.CASADINHA_BIN CasadinhaBin, v.COD_LOJA AS codloja, v.DESCRICAO Sobra FROM VW_CASADINHA_BIN v");
+  }
+  public void Externo() { _db.Query<ExternoDto>("SELECT x.NOME Nome FROM CLIENTE x"); }
+  public void Definicao() { _db.QueryFirstOrDefault<BinDto>(new CommandDefinition("SELECT b.BIN_CARTAO CasadinhaBin FROM BIN b")); }`),
+  "BinDto.cs": `namespace App.Data;
+public class BinDto {
+  public string CasadinhaBin { get; set; }
+  public int CodLoja { get; init; }
+}`,
+};
+
+describe("dotnet-ast alias de coluna do SQL para propriedade (spec 004, fatia 6)", () => {
+  it("alias projetado num DTO local gera maps_to INFERRED coluna → propriedade, sem diferenciar maiúsculas", async () => {
+    const cg = await graph(projecao);
+
+    expect(await mapsTo(cg, "column:VW_CASADINHA_BIN.CASADINHA_BIN")).toEqual(["INFERRED property:BinDto.cs#BinDto.CasadinhaBin 7"]);
+    expect(await mapsTo(cg, "column:VW_CASADINHA_BIN.COD_LOJA")).toEqual(["INFERRED property:BinDto.cs#BinDto.CodLoja 7"]);
+    expect(await mapsTo(cg, "column:BIN.BIN_CARTAO")).toEqual(["INFERRED property:BinDto.cs#BinDto.CasadinhaBin 10"]);
+  });
+
+  it("alias sem propriedade homônima ou tipo externo não gera aresta", async () => {
+    const cg = await graph(projecao);
+
+    expect(await mapsTo(cg, "column:VW_CASADINHA_BIN.DESCRICAO")).toEqual([]);
+    expect(await mapsTo(cg, "column:CLIENTE.NOME")).toEqual([]);
+  });
+
+  it("linhagem: coluna da view → DTO → método que copia → entidade → coluna gravada pelo INSERT", async () => {
+    const cg = await graph({
+      ...projecao,
+      "CupomItem.cs": `namespace App.Data;
+public class CupomItem { public string CodCasadinhaBin { get; set; } }`,
+      "CupomRepository.cs": `namespace App.Data;
+public class CupomRepository {
+  private readonly IDbConnection _db;
+  public void Inserir(CupomItem item) { _db.Execute("INSERT INTO CUPOM_ITEM (COD_CASADINHA_BIN) VALUES (:CodCasadinhaBin)", item); }
+}`,
+      "CupomService.cs": `namespace App.Data;
+public class CupomService {
+  private readonly CupomRepository _repo;
+  public void Copiar(BinDto dto) {
+    var item = new CupomItem();
+    item.CodCasadinhaBin = dto.CasadinhaBin;
+    _repo.Inserir(item);
+  }
+}`,
+    });
+    const path = async (from: string, to: string) => {
+      const res = (await cg.shortestPath(from, to)).payload;
+      if (!("hops" in res)) throw new Error(res.error);
+      return res.hops.map(hop => `${hop.kind} ${hop.provenance} ${hop.to}`);
+    };
+    const copiar = "method:CupomService.cs#Copiar";
+
+    expect(await path("column:VW_CASADINHA_BIN.CASADINHA_BIN", "property:BinDto.cs#BinDto.CasadinhaBin"))
+      .toEqual(["maps_to INFERRED property:BinDto.cs#BinDto.CasadinhaBin"]);
+    expect(await path(copiar, "property:BinDto.cs#BinDto.CasadinhaBin")).toEqual(["reads EXTRACTED property:BinDto.cs#BinDto.CasadinhaBin"]);
+    expect(await path(copiar, "property:CupomItem.cs#CupomItem.CodCasadinhaBin")).toEqual(["writes EXTRACTED property:CupomItem.cs#CupomItem.CodCasadinhaBin"]);
+    expect(await path(copiar, "column:CUPOM_ITEM.COD_CASADINHA_BIN")).toEqual([
+      "calls EXTRACTED method:CupomRepository.cs#Inserir",
+      "writes INFERRED column:CUPOM_ITEM.COD_CASADINHA_BIN",
+    ]);
+  });
+});
