@@ -195,11 +195,15 @@ Each checkout keeps its own artifact and freshness (rebuild each one in its own 
 - `cg_query_boundary`: point provenance follows the same match (a point that matches another graph's
   point as `AMBIGUOUS` is `AMBIGUOUS`).
 - `cg_shortest_path` + `acrossGraphSet: true`: `crosses_boundary` hops (`boundaryName`, provenance);
-  with `direction: "outgoing"`, `consumes`/`reads` are walked point → method (data flow).
+  with `direction: "outgoing"`, `consumes`/`reads` are walked point → method (data flow). Never two
+  crossings in a row: after a `crosses_boundary` the next hop is local, so points that do not match each
+  other (different vhosts or owners) never connect through a third one without destination/owner.
+  `node_not_found` when the source or target does not exist (even when equal).
 - `cg_list_graph_set` → `indicators` (information, not errors — the other side may be outside the set):
   `publishedWithoutConsumer`, `consumedWithoutPublisher`, `writtenWithoutReader`, each `{ id, boundaryName }`.
-- Strict freshness refuses the set (`graph_stale`, `staleRepoKeys`) when any graph is stale or missing,
-  unless `allowStale`. The listing never refuses.
+- Strict freshness refuses the set: `graph_missing` + `missingRepoKeys` when any graph has no artifact
+  (checked first), `graph_stale` + `staleRepoKeys` when any is stale. `allowStale` lets both through
+  (missing graphs are skipped with `exists: false`). The listing never refuses.
 
 ```text
 cg_query_boundary({ boundaryName: "ZPOS_ITEM" })
@@ -235,7 +239,9 @@ cg_shortest_path({ sourceId: "cupom::method:src/Carga.cs#Publicar", targetId: "l
   without edges, each with `count` and up to 10 calling method ids. High `dynamic` = lineage gaps.
 - `unresolvedChannels.{configuration, parameter, expression}` (C# >= 0.6.0): publish/consume calls
   without a `channel` node, each with `count` and up to 10 calling method ids. High `configuration` =
-  queue names from appsettings; the map is missing those producers/consumers.
+  queue names from appsettings; the map is missing those producers/consumers. The reason comes from
+  the declared/assigned type (`IConfiguration`, `IOptions<T>` and `o.Value` → `configuration`; field
+  assigned from a constructor parameter → `parameter`), the identifier name only when no type is known.
 
 Fields filled by the extractor are absent for TypeScript and PHP graphs (not measured).
 The reason criteria are hypotheses; see `.agents/references/contracts.md`.
@@ -312,4 +318,5 @@ Smoke: generate → status → neighbors on a known method id.
 | `invalid_query_cursor` | Malformed cursor, different question, or changed/rebuilt artifact; restart query |
 | `extractor_unknown:<id>` | `NCG_EXTRACTOR` set to an unsupported value |
 | `graph_set_not_configured` | Graph-set tool or `acrossGraphSet` without `NCG_GRAPH_SET` |
-| `graph_stale` + `staleRepoKeys` | Graph set under strict freshness: those graphs are stale or missing |
+| `graph_stale` + `staleRepoKeys` | Graph set under strict freshness: those graphs are stale — rebuild or `allowStale` |
+| `graph_missing` + `missingRepoKeys` | Graph set under strict freshness: those graphs have no artifact — generate, or `allowStale` to skip them |
