@@ -126,13 +126,13 @@ describe("MCP host cg_* tools", () => {
     expect(gen.isError).toBeUndefined();
     const genBody = JSON.parse(gen.content[0].text);
     expect(genBody.extractorId).toBe("dotnet-ast");
-    expect(genBody.extractorVersion).toBe("0.2.0");
+    expect(genBody.extractorVersion).toBe("0.3.0");
     expect(genBody.nodeCount).toBeGreaterThan(0);
 
     const status = await h.cg_graph_status();
     const statusBody = JSON.parse(status.content[0].text);
     expect(statusBody.extractorId).toBe("dotnet-ast");
-    expect(statusBody.extractorVersion).toBe("0.2.0");
+    expect(statusBody.extractorVersion).toBe("0.3.0");
     expect(statusBody.quality).toMatchObject({
       unresolvedBases: expect.any(Number),
       callEdges: expect.any(Number),

@@ -8,11 +8,13 @@ import {
   FixtureExtractor,
   MemoryGraphStore,
 } from "../../src/codegraph/index.js";
+import { DotnetAstExtractor } from "../../src/extractors/dotnet-ast-extractor.js";
 import { TypescriptAstExtractor } from "../../src/extractors/typescript-ast-extractor.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const goldenPath = join(root, "fixtures/minimal/graph.golden.json");
 const pilotRoot = join(root, "fixtures/ts-pilot");
+const dotnetPilotRoot = join(root, "fixtures/dotnet-pilot");
 
 describe("freshness (stale + strict + V5)", () => {
   it.each([
@@ -45,6 +47,27 @@ describe("freshness (stale + strict + V5)", () => {
     expect(status.stale).toBe(false);
     expect(status.extractorId).toBe(id);
     expect(status.extractorVersion).toBe(version);
+  });
+
+  it("marks a dotnet-ast 0.2.0 document stale until rebuilt with 0.3.0 (spec 002)", async () => {
+    const store = new MemoryGraphStore();
+    const extractor = new DotnetAstExtractor({ boundRoot: dotnetPilotRoot });
+    const target = { repoKey: "dotnet-pilot", rootLabel: "fixtures/dotnet-pilot" };
+    const current = await new CodeGraph({ extractor, store }).rebuild(target);
+    // Artifact written by the previous extractor release: same sources, older version.
+    await store.write({ ...current, extractorVersion: "0.2.0" });
+
+    const cg = new CodeGraph({ extractor, store, strictFreshness: true });
+    const before = await cg.status();
+    expect(before.stale).toBe(true);
+    expect(before.extractorVersion).toBe("0.2.0");
+    expect((await cg.queryGraph("Main")).payload).toEqual({ error: "graph_stale" });
+
+    await cg.rebuild(target);
+    const after = await cg.status();
+    expect(after.stale).toBe(false);
+    expect(after.extractorId).toBe("dotnet-ast");
+    expect(after.extractorVersion).toBe("0.3.0");
   });
 
   it("marks stale when HEAD diverges from indexed gitCommit", async () => {

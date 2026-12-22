@@ -948,7 +948,7 @@ function nestedBindings(body: string, bodyStart: number): Binding[] {
  */
 export class DotnetAstExtractor implements Extractor {
   readonly id = "dotnet-ast";
-  readonly version = "0.2.0";
+  readonly version = "0.3.0";
 
   constructor(private readonly options: DotnetAstExtractorOptions) {}
 
