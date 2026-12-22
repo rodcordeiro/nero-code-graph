@@ -13,7 +13,10 @@ export type MethodResolution = {
 
 /** Symbol a name refers to, following import and re-export aliases; undefined when the checker has none. */
 export function symbolAt(name: ts.Node, checker: ts.TypeChecker): ts.Symbol | undefined {
-  let symbol = checker.getSymbolAtLocation(name);
+  // In `{ m }` the name declares a property and references a value: only the value is a target.
+  let symbol = ts.isShorthandPropertyAssignment(name.parent)
+    ? checker.getShorthandAssignmentValueSymbol(name.parent)
+    : checker.getSymbolAtLocation(name);
   if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
   return symbol && !checker.isUnknownSymbol(symbol) ? symbol : undefined;
 }

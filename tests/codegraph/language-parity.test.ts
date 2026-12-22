@@ -239,7 +239,19 @@ const scenarios: Scenario[] = [
   { name: "candidate with incompatible arity is discarded", pending: 37 },
   { name: "interface member dispatches to its implementation", pending: 38 },
   { name: "command dispatches to its handler", pending: 38 },
-  { name: "method group passed as a callback dispatches to the method", pending: 39 },
+  {
+    name: "method group passed as a callback dispatches to the method",
+    sources: {
+      csharp: {
+        Caller: "namespace Callback; public class Caller { public void Go(int Homonym) { Register(this.Handle); Register(Homonym); Register(() => Other()); } private void Register(Action a) {} private void Handle() {} private void Homonym() {} private void Other() {} }",
+      },
+      typescript: {
+        Caller: "export class Caller { Go(Homonym: () => void) { this.Register(this.Handle); this.Register(Homonym); this.Register(() => this.Other()); } private Register(a: () => void) {} private Handle() {} private Homonym() {} private Other() {} }",
+      },
+    },
+    relations: ["dispatches"],
+    expected: { "Caller#Go": ["Caller#Handle INFERRED"] },
+  },
 ];
 
 const languages = {
