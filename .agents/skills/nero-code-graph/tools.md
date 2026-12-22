@@ -11,7 +11,7 @@ Disclosed from [SKILL.md](SKILL.md). Single source for tool shapes and env.
 | `cg_list_graphs` | Known graphs for this process | No |
 | `cg_query_graph` | Keyword / NL-ish question → matched nodes + related hops | No |
 | `cg_get_node` | One **Node** by id | No |
-| `cg_get_neighbors` | 1-hop **Edges** (`direction`, `relationFilter`, `provenanceFilter`) | No |
+| `cg_get_neighbors` | 1-hop **Edges** (`direction`, `relationFilter`, `provenanceFilter`, `attributeFilter`, `testCodeFilter`) | No |
 | `cg_shortest_path` | Shortest directed path `sourceId` → `targetId` | No |
 
 Shared query arg: `allowStale` (boolean). Required when `NCG_STRICT_FRESHNESS=true` and the graph is stale.
@@ -44,6 +44,20 @@ responses are now paginated even when `limit` is omitted.
 - `direction`: `outgoing` \| `incoming` \| `both`
 - `relationFilter`: `imports` \| `imports_from` \| `calls` \| `contains` \| `method` \| `inherits` \| `implements` \| `dispatches`
 - `provenanceFilter`: `EXTRACTED` \| `INFERRED` \| `AMBIGUOUS`
+- `attributeFilter` (also on `cg_query_graph`): `{ name, present?, argument? }[]`, all conditions
+  must hold. `name` is normalized (`SwaggerOperationAttribute` = `SwaggerOperation`);
+  `present: false` asks for absence; `argument` requires that named argument. Only `class`/`method`
+  nodes match, absence included. Applies to the neighbor node (`cg_get_neighbors`) or to the
+  matched nodes (`cg_query_graph`).
+- `testCodeFilter` (also on `cg_query_graph`): `production` \| `test` \| `both` (default). Nodes
+  without the `testCode` mark count as production; a hop passes only if both ends pass.
+
+```text
+// Actions of a controller without [SwaggerOperation]
+cg_query_graph({ question: "OrdersController", attributeFilter: [{ name: "SwaggerOperation", present: false }] })
+// Who calls X outside tests
+cg_get_neighbors({ nodeId: "<method id>", direction: "incoming", relationFilter: ["calls"], testCodeFilter: "production" })
+```
 
 ### Typical who-calls
 
@@ -89,6 +103,25 @@ Class neighbors without that filter can include these structural membership edge
 - `provenanceFilter: ["EXTRACTED"]` drops every `dispatches` link and keeps hierarchy
   plus confirmed calls (including `new T().M()` and calls inside interpolated strings).
 
+### Imports, attributes and test code (C#, `dotnet-ast` >= 0.4.0)
+
+- **Behavior change in 0.4.0:** a C# `imports` edge now means "this file uses a type declared
+  in that file" (ADR-0005). `EXTRACTED` when the name resolves to one local type, `AMBIGUOUS`
+  with several; one edge per file pair, evidence on the first use. Namespace expansion
+  (`INFERRED`) is no longer emitted: an unused `using`, an external type, a use in the same file
+  or an alias produce no edge. "Who imports X" = the files that actually use X.
+- Uses: parameter, return, property, field, variable, base list, generic argument, `new`,
+  static receiver, `typeof`, `nameof`, cast, `is`/`as`, attribute. Not collected: generic
+  arguments of a call (`M<T>()`) and `where` constraints.
+- `class`/`method` nodes may carry `attributes: { name, originalName, arguments: { name?, kind,
+  value? }[] }[]` (`kind`: `string`, `number`, `boolean`, `nameof`, `typeof`, `expression`;
+  `expression` has no value). A method never carries its class's attributes: read the class
+  node too (e.g. authorization on the controller).
+- `testCode: true` marks test classes/methods: the nearest `.csproj` references xUnit, NUnit or
+  MSTest via `PackageReference`, or a method in the file has a known test attribute.
+- `methodsWithoutCalls.entrypoint` also counts methods with HTTP attributes (`HttpGet`...,
+  `Route`) or `[Task]` on the method itself.
+
 ### Quality block (`cg_graph_status`)
 
 `quality` appears once a graph exists. Read it before trusting "no callers":
@@ -104,6 +137,13 @@ Class neighbors without that filter can include these structural membership edge
 - `methodsWithoutCalls.{entrypoint, interfaceMemberWithoutCallers, implementationWithoutInbound,
   unexplained}`: each with `count` and up to 10 `sampleIds`. Only `unexplained` is a dead-code
   candidate, and even that is not proven.
+- `namespaceImportsSkipped` (C# >= 0.4.0): file pairs the old namespace expansion would have linked.
+- `unresolvedTypeUses.{externalType, ambiguous, blockedByAlias}`: type-use occurrences without an
+  `EXTRACTED` import (approximate counts; `blockedByAlias` also covers multiple namespaces per
+  file and conditional directives).
+- `productionMethodsWithoutTestPath` (`count`, `depth`, up to 10 `sampleIds`): production methods
+  no test method reaches over `calls`/`dispatches` within `depth` hops. Structural reach, not
+  execution coverage.
 
 Fields filled by the extractor are absent for TypeScript and PHP graphs (not measured).
 The reason criteria are hypotheses; see `.agents/references/contracts.md`.
@@ -111,7 +151,7 @@ The reason criteria are hypotheses; see `.agents/references/contracts.md`.
 ### Extractor resolution limits and upgrades
 
 Rebuild artifacts created by older extractor versions (current: `dotnet-ast`
-0.3.0, `typescript-ast` 0.2.0). Extractor ID/version drift marks the artifact stale even when the
+0.4.0, `typescript-ast` 0.2.0). Extractor ID/version drift marks the artifact stale even when the
 consumer's source fingerprint is unchanged. Strict freshness refuses it until
 rebuild (unless `allowStale` is explicitly requested).
 
@@ -124,7 +164,7 @@ rebuild (unless `allowStale` is explicitly requested).
   `GetRequiredService<T>()` and known method return types.
   `Task<T>` / `ValueTask<T>` returns unwrap only when the initializer uses `await`.
   Interfaces are explicit destinations; implementations are reachable only through
-  `INFERRED` `dispatches`, never from DI configuration. Namespace expansion produces `INFERRED` file imports.
+  `INFERRED` `dispatches`, never from DI configuration. File imports come from type uses, not namespace expansion (>= 0.4.0).
 - C#: this remains a lightweight structural scan, not Roslyn. Aliases, nested or multi-file `partial` hierarchies,
   extension methods, complex expression chains and multiple namespaces per file
   do not have full semantic resolution. Unresolved receiver calls produce

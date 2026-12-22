@@ -51,6 +51,7 @@ Completion: response has envelope + payload; prefer **EXTRACTED** hops with `fil
 | 1-hop callers/callees/imports | `cg_get_neighbors` |
 | Node by id (`kind:path#symbol`) | `cg_get_node` |
 | Directed path between two ids | `cg_shortest_path` |
+| Nodes with / without an attribute; production-only or test-only (C#) | `attributeFilter` / `testCodeFilter` on `cg_query_graph` / `cg_get_neighbors` |
 
 Node ids: `method:src/orders/OrderService.ts#PlaceOrder` (see contracts in the Pack checkout).
 

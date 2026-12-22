@@ -54,17 +54,21 @@ This pack builds a **code graph** from a project checkout. Agents use the MCP to
 | **Request handler** | Local type whose base list has the request as first generic argument and that declares `Handle`. |
 | **Method group** | A method named without an argument list and passed as a value (argument or `+=`). _Avoid_: delegate, function pointer. |
 | **Interpolation hole** | The code inside `{...}` of an interpolated string. Literal text and escaped braces are not code. |
+| **Type use** | A reference to a type in code (parameter, return, field, property, variable, base list, generic argument, `new`, static receiver, `typeof`, `nameof`, cast, `is`/`as`, attribute). Since `dotnet-ast` 0.4.0, a C# `imports` edge links a file only to the files declaring the local types it uses (ADR-0005). _Avoid_: namespace import (no longer an edge). |
+| **Attribute** | A `[...]` annotation on a class or method, kept on that node as `attributes` with a bare `name` (no namespace, no `Attribute` suffix), the `originalName`, and arguments whose value is kept only when literal. A method never carries its class's attributes. |
+| **Test code** | Class or method marked `testCode`: its file belongs to the nearest `.csproj` that references xUnit, NUnit or MSTest, or the file has a method with a known test attribute. Unmarked nodes count as production. |
 
 ### Quality
 
 | Term | Meaning |
 | --- | --- |
-| **Quality block** | Optional `quality` part of the graph status (`dotnet-ast` ≥ 0.3.0 fills every field) that says how far to trust the graph: ambiguity ratio, unresolved bases and calls by reason, ports without implementation, candidate links emitted, methods without calls by reason. Absent field = not measured. |
+| **Quality block** | Optional `quality` part of the graph status (`dotnet-ast` ≥ 0.4.0 fills every field) that says how far to trust the graph: ambiguity ratio, unresolved bases, calls and type uses by reason, namespace imports no longer emitted, ports without implementation, candidate links emitted, methods without calls by reason, production methods without test path. Absent field = not measured. |
 | **Unresolved call reason** | Why a call site produced no `calls` edge: `externalType` (receiver type outside the checkout), `untypedReceiver` (receiver type unknown), `noLocalCandidate` (local type without the method), `discardedIncompatible` (every homonym failed the applicability filter). Criteria are a hypothesis; external APIs inflate `externalType`. |
 | **Applicability filter** | Drops name-only candidates of an unresolved receiver whose arity, generic arguments or literal argument types cannot fit the call. |
 | **Port without implementation** | Instance interface member with no outgoing `dispatches`: its adapter, if any, is outside the checkout. Field `interfaceMethodsWithoutImplementation` in `stats` and in the quality block. |
-| **Entrypoint** | Method expected to have no local caller: `Main`, a test method marked by a known attribute, or an override whose member is not in the local base chain (external base or `object`). |
+| **Entrypoint** | Method expected to have no local caller: `Main`, a method carrying a known entrypoint attribute (test, ASP.NET Core HTTP, `Task`; extensible by extractor option), or an override whose member is not in the local base chain (external base or `object`). |
 | **Implementation without inbound** | Method without calls that is reached through a contract the graph cannot see: explicit interface implementation, override of a local base member, or public instance method of a type with an unresolved base. |
+| **Production method without test path** | Method without the `testCode` mark that no test method reaches over `calls`/`dispatches` within the configured depth. Structural reach, not execution coverage. _Avoid_: untested (not proven). |
 | **Unexplained method** | Method without calls that fits no other reason: not an entrypoint, not an interface member without callers, not an implementation without inbound links. Candidate for dead code. _Avoid_: dead code (not proven). |
 
 ## Product boundary

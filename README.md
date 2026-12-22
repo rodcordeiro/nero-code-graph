@@ -28,20 +28,27 @@ Override de linguagem: `NCG_EXTRACTOR=fixture|typescript|php|dotnet`. Sem overri
 
 - Nós: file / class / method  
 - Arestas: imports e calls **import-reachable**; no .NET também `inherits`, `implements` e `dispatches` (interface → implementação, request → handler e method group; nunca `EXTRACTED`, [ADR-0002](docs/ADRs/0002-ligacoes-candidatas-entre-abstracoes.md))  
-- `cg_graph_status` traz um bloco `quality`: taxa de `AMBIGUOUS`, bases e chamadas não resolvidas por motivo, portas sem implementação e métodos sem chamada por motivo ([garantias](.agents/references/contracts.md))  
+- `cg_graph_status` traz um bloco `quality`: taxa de `AMBIGUOUS`, bases, chamadas e usos de tipo não resolvidos por motivo, portas sem implementação, métodos sem chamada por motivo e métodos de produção sem caminho de teste ([garantias](.agents/references/contracts.md))  
+- No .NET, nós `class`/`method` trazem `attributes` e `testCode`; `cg_query_graph` e `cg_get_neighbors` filtram por atributo e por código de teste  
 - Proveniência: `EXTRACTED` / `INFERRED` / `AMBIGUOUS`
 - Perguntas estruturais → `cg_*`; ops/decisões → Nero Knowledge (`nero_*`)
 
 Extratores `0.1.1` corrigem a confirmação indevida de chamadas homônimas.
 Regenere grafos `0.1.0`: a troca de extrator/versão passa a marcar o artefato
 como stale. Candidatos `AMBIGUOUS` não são callers confirmados; imports C#
-expandidos por namespace são `INFERRED`. Limites por linguagem e navegação
+ligam só arquivos que usam um tipo local (desde a 0.4.0). Limites por linguagem e navegação
 classe → método → chamadas estão em [tools.md](.agents/skills/nero-code-graph/tools.md).
 
 `dotnet-ast` 0.2.0 e `typescript-ast` 0.2.0 mudam o documento (hierarquia C#,
 `new T().M()`, sobrecarga TypeScript como nó único). `dotnet-ast` 0.3.0 acrescenta
 request → handler, method group, chamadas em strings interpoladas, filtro de
 candidatos incompatíveis e os indicadores de qualidade ([spec 002](docs/specs/002.dotnet-abstracoes-e-chamadas-indiretas.md)).
+`dotnet-ast` 0.4.0 traz uma **mudança de comportamento**: `imports` C# passa a ligar um
+arquivo só aos arquivos que declaram os tipos locais que ele usa (`EXTRACTED` ou
+`AMBIGUOUS`), e a expansão por namespace (`INFERRED`) deixa de existir
+([ADR-0005](docs/ADRs/0005-imports-dotnet-por-uso-de-tipo.md)). Também acrescenta atributos
+e marca de código de teste nos nós, os filtros `attributeFilter`/`testCodeFilter` e os
+indicadores de imports e de métodos sem caminho de teste ([spec 003](docs/specs/003.dotnet-atributos-e-imports-por-uso.md)).
 Artefatos de versões anteriores aparecem stale até o `cg_generate_graph`.
 
 `cg_query_graph` retorna páginas de até 25 nós e 25 arestas por padrão
