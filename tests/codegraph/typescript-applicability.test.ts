@@ -168,13 +168,15 @@ export class Caller {
     const cg = await graph({
       "node_modules/pkg/package.json": '{ "name": "pkg", "types": "index.d.ts" }',
       "node_modules/pkg/index.d.ts": "export declare class Base { start(): void; }\n",
-      "Caller.ts": `import { Base } from "pkg";
+      "Homonym.ts": "export class Homonym { start(a: number) {} }\n",
+      "Caller.ts": `import "./Homonym.js";
+import { Base } from "pkg";
 import { Gone } from "missing";
 export class Installed extends Base { first() { super.start(); } }
-export class Missing extends Gone { second() { super.start(); } }
+export class Missing extends Gone { second() { super.start(); super["start"](); } }
 `,
     });
-    expect(await unresolved(cg)).toEqual({ ...none, externalType: 2 });
+    expect(await unresolved(cg)).toEqual({ ...none, externalType: 3 });
   });
 
   it("ignores calls without a containing method and calls that name no member", async () => {

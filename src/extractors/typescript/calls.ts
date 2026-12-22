@@ -1,6 +1,7 @@
 import ts from "typescript";
 import { isApplicable } from "./applicability.js";
 import { lineOf, type GraphDraft, type SourceUnit } from "./graph-draft.js";
+import type { Hierarchy } from "./hierarchy.js";
 import { callerWithin, resolveMethod } from "./resolve.js";
 import { receiverOf, type CalledName, type UnresolvedCalls } from "./unresolved-calls.js";
 
@@ -14,6 +15,7 @@ export function collectCalls(
   checker: ts.TypeChecker,
   imported: ReadonlySet<string>,
   unresolved: UnresolvedCalls,
+  hierarchy: Hierarchy,
 ): void {
   const seen = new Set<string>();
   const addCall = (call: ts.CallExpression, from: string, to: string, confirmed: boolean) => {
@@ -34,8 +36,10 @@ export function collectCalls(
       return;
     }
     const { resolved, ids, single } = resolveMethod(name, checker, draft);
-    const homonyms = resolved ? [] : candidates(name, draft, imported);
-    const targets = resolved ? ids : homonyms.filter((id) => isApplicable(call, id, draft, checker));
+    const isSuper = receiverOf(name)?.kind === ts.SyntaxKind.SuperKeyword;
+    const homonyms = resolved || isSuper ? [] : candidates(name, draft, imported);
+    const targets = isSuper ? inheritedMethods(name, ids, draft, hierarchy)
+      : resolved ? ids : homonyms.filter((id) => isApplicable(call, id, draft, checker));
     for (const id of targets) addCall(call, caller, id, single);
     if (targets.length) return;
     if (homonyms.length) unresolved.counts.discardedIncompatible++;
@@ -64,6 +68,19 @@ function calledName(callee: ts.Expression): CalledName | undefined {
     return ts.isStringLiteralLike(callee.argumentExpression) ? callee.argumentExpression : undefined;
   }
   return ts.isIdentifier(callee) ? callee : undefined;
+}
+
+/**
+ * Of the methods `super.m()` resolves to, those declared up the local base classes. Past an external
+ * base or a mixin nothing is certain: no edge, and never a candidate by name.
+ */
+function inheritedMethods(name: ts.Node, ids: string[], draft: GraphDraft, hierarchy: Hierarchy): string[] {
+  let scope = name.parent;
+  // In an object literal, `super` is the literal's prototype and not the base class.
+  while (scope && !ts.isClassLike(scope) && !ts.isObjectLiteralExpression(scope)) scope = scope.parent;
+  if (!scope || !ts.isClassLike(scope)) return [];
+  const bases = new Set<ts.Node>(hierarchy.baseChain(scope).flatMap((base) => base.declarations));
+  return ids.filter((id) => draft.declarationsOf(id).some((declaration) => bases.has(declaration.parent)));
 }
 
 /**

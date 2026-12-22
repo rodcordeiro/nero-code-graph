@@ -18,7 +18,9 @@ type Scenario = { name: string } & (
     /** File name without extension → source. Each scenario gets its own folder; use its own C# namespace. */
     sources: Record<"csharp" | "typescript", Record<string, string>>;
     relations?: EdgeKind[];
-    /** `File#method` → its outgoing edges as `File#method PROVENANCE`, in any order. */
+    /** Kind of the nodes named in `expected`; `method` by default. */
+    nodes?: "class" | "method";
+    /** `File#symbol` → its outgoing edges as `File#symbol PROVENANCE`, in any order. */
     expected: Record<string, string[]>;
   }
 );
@@ -196,8 +198,44 @@ const scenarios: Scenario[] = [
     },
     expected: { "Caller#Go": ["IPort#Run EXTRACTED"] },
   },
-  { name: "base and interface lists become inherits and implements", pending: 36 },
-  { name: "base call with an external base has no edge", pending: 36 },
+  ...(["inherits", "implements"] as const).map((relation): Scenario => ({
+    name: `base and interface lists become ${relation}`,
+    sources: {
+      csharp: {
+        Parent: `namespace Bases_${relation}; public class Parent {}`,
+        IPort: `namespace Bases_${relation}; public interface IPort {}`,
+        IWide: `namespace Bases_${relation}; public interface IWide : IPort {}`,
+        Child: `namespace Bases_${relation}; public class Child : Parent, IWide {}`,
+        Outside: `namespace Bases_${relation}; public class Outside : External.Parent {}`,
+      },
+      typescript: {
+        Parent: "export class Parent {}",
+        IPort: "export interface IPort {}",
+        IWide: "import { IPort } from './IPort.js'; export interface IWide extends IPort {}",
+        Child: "import { Parent } from './Parent.js'; import { IWide } from './IWide.js'; export class Child extends Parent implements IWide {}",
+        Outside: "import { Parent } from 'external'; export class Outside extends Parent {}",
+      },
+    },
+    relations: [relation],
+    nodes: "class",
+    expected: relation === "inherits"
+      ? { "Child#Child": ["Parent#Parent EXTRACTED"], "IWide#IWide": ["IPort#IPort EXTRACTED"], "Outside#Outside": [] }
+      : { "Child#Child": ["IWide#IWide EXTRACTED"], "IWide#IWide": [], "Outside#Outside": [] },
+  })),
+  {
+    name: "base call with an external base has no edge",
+    sources: {
+      csharp: {
+        A: "namespace ExternalBase; public class A { public void Run() {} }",
+        Caller: "namespace ExternalBase; public class Caller : External.Parent { public void Go(A a) { base.Run(); } }",
+      },
+      typescript: {
+        A: "export class A { Run() {} }",
+        Caller: "import { Parent } from 'external'; import { A } from './A.js'; export class Caller extends Parent { Go(a: A) { super.Run(); } }",
+      },
+    },
+    expected: { "Caller#Go": [] },
+  },
   {
     name: "candidate with incompatible arity is discarded",
     sources: {
@@ -262,13 +300,13 @@ describe.each(["csharp", "typescript"] as const)("language parity: %s", (languag
       return;
     }
     it(scenario.name, async () => {
-      const methodId = (symbol: string) => `method:s${index}/${symbol.replace("#", `.${extension}#`)}`;
+      const nodeId = (symbol: string) => `${scenario.nodes ?? "method"}:s${index}/${symbol.replace("#", `.${extension}#`)}`;
       for (const [caller, targets] of Object.entries(scenario.expected)) {
         const { payload } = await cg.getNeighbors({
-          nodeId: methodId(caller), direction: "outgoing", relationFilter: scenario.relations ?? ["calls"],
+          nodeId: nodeId(caller), direction: "outgoing", relationFilter: scenario.relations ?? ["calls"],
         });
         if (!("hops" in payload)) throw new Error(`no hops for ${caller}: ${JSON.stringify(payload)}`);
-        expect(payload.hops.map((hop) => `${hop.to} ${hop.provenance}`).sort()).toEqual(targets.map(methodId).sort());
+        expect(payload.hops.map((hop) => `${hop.to} ${hop.provenance}`).sort()).toEqual(targets.map(nodeId).sort());
       }
     });
   });

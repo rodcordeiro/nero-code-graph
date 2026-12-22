@@ -1,6 +1,6 @@
 import ts from "typescript";
 import type { UnresolvedCallReason } from "../../contracts/types.js";
-import { symbolOf } from "./resolve.js";
+import { symbolAt } from "./resolve.js";
 
 /** Name of the called member or function: `m` in `x.m()`, `x["m"]()` and `m()`. */
 export type CalledName = ts.MemberName | ts.StringLiteralLike;
@@ -27,7 +27,7 @@ export class UnresolvedCalls {
   }
 
   private reasonOf(name: CalledName): UnresolvedCallReason {
-    const target = symbolOf(name, this.checker);
+    const target = symbolAt(name, this.checker);
     if (target) return this.isExternal(target) ? "externalType" : "noLocalCandidate";
     const receiver = receiverOf(name);
     if (!receiver) return this.isUnresolvedImport(name) ? "externalType" : "noLocalCandidate";
@@ -54,7 +54,7 @@ export class UnresolvedCalls {
     if (receiver.kind === ts.SyntaxKind.SuperKeyword) return true;
     if (ts.isAssertionExpression(receiver)) return this.isUnresolvedReference(receiver.type);
     if (this.isUnresolvedCreation(receiver) || this.isUnresolvedImport(receiver)) return true;
-    const declaration = symbolOf(ts.isPropertyAccessExpression(receiver) ? receiver.name : receiver, this.checker)
+    const declaration = symbolAt(ts.isPropertyAccessExpression(receiver) ? receiver.name : receiver, this.checker)
       ?.valueDeclaration;
     if (!declaration || !(ts.isVariableDeclaration(declaration) || ts.isParameter(declaration) ||
       ts.isPropertyDeclaration(declaration) || ts.isPropertySignature(declaration))) return false;
@@ -67,19 +67,19 @@ export class UnresolvedCalls {
   private isUnresolvedCreation(value: ts.Expression): boolean {
     if (!ts.isNewExpression(value)) return false;
     const root = rootOf(value.expression);
-    return ts.isIdentifier(root) && !symbolOf(root, this.checker);
+    return ts.isIdentifier(root) && !symbolAt(root, this.checker);
   }
 
   /** A reference to a type that is not found, alone or in a union (`T | undefined`). */
   private isUnresolvedReference(type: ts.TypeNode): boolean {
     if (ts.isUnionTypeNode(type)) return type.types.some((member) => this.isUnresolvedReference(member));
-    return ts.isTypeReferenceNode(type) && !symbolOf(type.typeName, this.checker);
+    return ts.isTypeReferenceNode(type) && !symbolAt(type.typeName, this.checker);
   }
 
   /** `a` or `a.b.c` with `a` imported from a module that is not found. */
   private isUnresolvedImport(value: ts.Expression): boolean {
     const root = rootOf(value);
-    if (!ts.isIdentifier(root) || symbolOf(root, this.checker)) return false;
+    if (!ts.isIdentifier(root) || symbolAt(root, this.checker)) return false;
     return ((this.checker.getSymbolAtLocation(root)?.flags ?? 0) & ts.SymbolFlags.Alias) !== 0;
   }
 }

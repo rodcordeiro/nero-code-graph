@@ -4,6 +4,7 @@ import { makeNodeId } from "../contracts/node-id.js";
 import { GRAPH_SCHEMA_VERSION, type GraphDocument } from "../contracts/types.js";
 import { collectCalls } from "./typescript/calls.js";
 import { GraphDraft, type SourceUnit } from "./typescript/graph-draft.js";
+import { collectHierarchy, Hierarchy } from "./typescript/hierarchy.js";
 import { collectImports } from "./typescript/imports.js";
 import { collectMethodGroups } from "./typescript/method-group.js";
 import { collectNodes } from "./typescript/nodes.js";
@@ -56,8 +57,10 @@ export class TypescriptAstExtractor implements Extractor {
       importedBy.set(unit, collectImports(unit, draft, root, modules));
       collectNodes(unit, draft, checker);
     }
+    const hierarchy = new Hierarchy(draft, checker);
+    const unresolvedBases = collectHierarchy(draft, hierarchy);
     const unresolvedCalls = new UnresolvedCalls(checker, new Set(units.map((unit) => unit.sf)));
-    for (const unit of units) collectCalls(unit, draft, checker, importedBy.get(unit)!, unresolvedCalls);
+    for (const unit of units) collectCalls(unit, draft, checker, importedBy.get(unit)!, unresolvedCalls, hierarchy);
     for (const unit of units) collectMethodGroups(unit, draft, checker);
 
     const { nodes, edges } = draft;
@@ -74,6 +77,7 @@ export class TypescriptAstExtractor implements Extractor {
         nodeCount: nodes.length,
         edgeCount: edges.length,
         unresolvedCalls: unresolvedCalls.counts,
+        unresolvedBases,
         dispatchLinks: edges.filter((edge) => edge.kind === "dispatches").length,
       },
     };

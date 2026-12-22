@@ -11,8 +11,8 @@ export type MethodResolution = {
   single: boolean;
 };
 
-/** Symbol a name refers to, through import and re-export aliases; absent when the checker does not know it. */
-export function symbolOf(name: ts.Node, checker: ts.TypeChecker): ts.Symbol | undefined {
+/** Symbol a name refers to, following import and re-export aliases; undefined when the checker has none. */
+export function symbolAt(name: ts.Node, checker: ts.TypeChecker): ts.Symbol | undefined {
   // In `{ m }` the name declares a property and references a value: only the value is a target.
   let symbol = ts.isShorthandPropertyAssignment(name.parent)
     ? checker.getShorthandAssignmentValueSymbol(name.parent)
@@ -30,7 +30,7 @@ export function symbolOf(name: ts.Node, checker: ts.TypeChecker): ts.Symbol | un
  * aliases. Several declarations (union, intersection, merged interfaces) give several ids.
  */
 export function resolveMethod(name: ts.Node, checker: ts.TypeChecker, draft: GraphDraft): MethodResolution {
-  const symbol = symbolOf(name, checker);
+  const symbol = symbolAt(name, checker);
   if (!symbol) return { resolved: false, ids: [], single: false };
   const targets = new Set((symbol.declarations ?? []).map((declaration) => draft.methodIdOf(declaration)));
   const ids = [...targets].filter((id) => id !== undefined);
