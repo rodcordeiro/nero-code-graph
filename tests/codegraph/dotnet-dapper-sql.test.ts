@@ -193,29 +193,31 @@ describe("dotnet-ast alias de coluna do SQL para propriedade (spec 004, fatia 6)
     expect(await mapsTo(cg, "column:CLIENTE.NOME")).toEqual([]);
   });
 
-  it("linhagem: caminho único da coluna da view até a coluna gravada pelo INSERT com direction both", async () => {
+  it("linhagem: caminho único coluna da view → DTO → método que copia → entidade → coluna mapeada por EF (direction both)", async () => {
     const cg = await graph({
       ...projecao,
       "CupomItem.cs": `namespace App.Data;
 public class CupomItem { public string CodCasadinhaBin { get; set; } }`,
-      "CupomRepository.cs": `namespace App.Data;
-public class CupomRepository {
-  private readonly IDbConnection _db;
-  public void Inserir(CupomItem item) { _db.Execute("INSERT INTO CUPOM_ITEM (COD_CASADINHA_BIN) VALUES (:CodCasadinhaBin)", item); }
+      "CupomItemMap.cs": `namespace App.Data;
+using Microsoft.EntityFrameworkCore;
+public class CupomItemMap : IEntityTypeConfiguration<CupomItem> {
+  public void Configure(EntityTypeBuilder<CupomItem> builder) {
+    builder.ToTable("CUPOM_ITEM");
+    builder.Property(p => p.CodCasadinhaBin).HasColumnName("COD_CASADINHA_BIN");
+  }
 }`,
       "CupomService.cs": `namespace App.Data;
 public class CupomService {
-  private readonly CupomRepository _repo;
-  public void Copiar(BinDto dto) {
+  public CupomItem Copiar(BinDto dto) {
     var item = new CupomItem();
     item.CodCasadinhaBin = dto.CasadinhaBin;
-    _repo.Inserir(item);
+    return item;
   }
 }`,
     });
     const res = (await cg.shortestPath("column:VW_CASADINHA_BIN.CASADINHA_BIN", "column:CUPOM_ITEM.COD_CASADINHA_BIN", {
       direction: "both",
-      relationFilter: ["maps_to", "reads", "writes", "calls"],
+      relationFilter: ["maps_to", "reads", "writes"],
     })).payload;
     if (!("hops" in res)) throw new Error(res.error);
 
@@ -223,10 +225,10 @@ public class CupomService {
     expect(res.hops.map(hop => `${hop.from} -${hop.kind} ${hop.provenance}-> ${hop.to}`)).toEqual([
       "column:VW_CASADINHA_BIN.CASADINHA_BIN -maps_to INFERRED-> property:BinDto.cs#BinDto.CasadinhaBin",
       "method:CupomService.cs#Copiar -reads EXTRACTED-> property:BinDto.cs#BinDto.CasadinhaBin",
-      "method:CupomService.cs#Copiar -calls EXTRACTED-> method:CupomRepository.cs#Inserir",
-      "method:CupomRepository.cs#Inserir -writes INFERRED-> column:CUPOM_ITEM.COD_CASADINHA_BIN",
+      "method:CupomService.cs#Copiar -writes EXTRACTED-> property:CupomItem.cs#CupomItem.CodCasadinhaBin",
+      "property:CupomItem.cs#CupomItem.CodCasadinhaBin -maps_to EXTRACTED-> column:CUPOM_ITEM.COD_CASADINHA_BIN",
     ]);
-    // Without direction the search stays directed: nothing leaves a property node.
+    // Without direction the search stays directed: `reads` points into the DTO property, so the walk stops there.
     expect((await cg.shortestPath("column:VW_CASADINHA_BIN.CASADINHA_BIN", "column:CUPOM_ITEM.COD_CASADINHA_BIN")).payload)
       .toEqual({ error: "path_not_found" });
   });

@@ -12,7 +12,7 @@ Disclosed from [SKILL.md](SKILL.md). Single source for tool shapes and env.
 | `cg_query_graph` | Keyword / NL-ish question → matched nodes + related hops | No |
 | `cg_get_node` | One **Node** by id | No |
 | `cg_get_neighbors` | 1-hop **Edges** (`direction`, `relationFilter`, `provenanceFilter`, `attributeFilter`, `testCodeFilter`) | No |
-| `cg_shortest_path` | Shortest directed path `sourceId` → `targetId` | No |
+| `cg_shortest_path` | Shortest path `sourceId` → `targetId`; `direction` `outgoing` (default, directed) or `both` (walks edges in either sense, hops keep the stored `from`/`to`), optional `relationFilter` | No |
 
 Shared query arg: `allowStale` (boolean). Required when `NCG_STRICT_FRESHNESS=true` and the graph is stale.
 
@@ -104,6 +104,10 @@ Class neighbors without that filter can include these structural membership edge
   direction: "outgoing", relationFilter: ["dispatches"] })`. `cg_shortest_path` crosses
   `dispatches`, so a path from a controller or task to a concrete repository can contain
   inferred hops. Report them as candidates, not as proof of what runs.
+- Column-to-column lineage (spec 004): `reads`/`writes` point from the method to the
+  property, so use `cg_shortest_path({ sourceId: <column>, targetId: <column>,
+  direction: "both", relationFilter: ["maps_to", "reads", "writes"] })`. Read each hop's
+  `from`/`to` for the real edge sense.
 - `provenanceFilter: ["EXTRACTED"]` drops every `dispatches` link and keeps hierarchy
   plus confirmed calls (including `new T().M()` and calls inside interpolated strings).
 
