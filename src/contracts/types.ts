@@ -28,6 +28,27 @@ export type SourceLocation = {
   endLine?: number;
 };
 
+/**
+ * Argument of a declared attribute (spec 003). `name` is set for named arguments
+ * (`Summary = "..."`, `name: ...`). `value` is present only for literals: the string content,
+ * the number, the boolean, or the operand as written for `nameof(X)` / `typeof(T)`.
+ * Any other expression is `kind: "expression"` without a value.
+ */
+export type AttributeArgument = {
+  name?: string;
+  kind: "string" | "number" | "boolean" | "nameof" | "typeof" | "expression";
+  value?: string | number | boolean;
+};
+
+/** Attribute declared on a class or method (spec 003). Optional node field, schemaVersion 1. */
+export type NodeAttribute = {
+  /** Bare name: no namespace, no `Attribute` suffix (`HttpGet`). */
+  name: string;
+  /** Name as written in source (`Mvc.HttpGetAttribute`). */
+  originalName: string;
+  arguments: AttributeArgument[];
+};
+
 export type GraphNode = {
   /** `kind:relative/path#symbol` — stable across rebuilds if symbol unchanged. */
   id: string;
@@ -35,6 +56,11 @@ export type GraphNode = {
   name: string;
   location: SourceLocation;
   language?: string;
+  /**
+   * Attributes declared on this `class`/`method` only (a method never carries its class's
+   * attributes). Absent when none. Additive: consumers ignore unknown fields.
+   */
+  attributes?: NodeAttribute[];
 };
 
 export type GraphEdge = {

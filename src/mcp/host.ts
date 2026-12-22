@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MAX_QUERY_LIMIT, type CodeGraph } from "../codegraph/code-graph.js";
+import { MAX_QUERY_LIMIT, type AttributeFilter, type CodeGraph } from "../codegraph/code-graph.js";
 import type { EdgeKind, Provenance } from "../contracts/types.js";
 
 export type McpHostOptions = {
@@ -97,6 +97,7 @@ export class CodeGraphMcpHost {
     allowStale?: boolean;
     limit?: number;
     cursor?: string;
+    attributeFilter?: AttributeFilter[];
   }) {
     try {
       return jsonResult(
@@ -104,6 +105,7 @@ export class CodeGraphMcpHost {
           allowStale: args.allowStale,
           limit: args.limit,
           cursor: args.cursor,
+          attributeFilter: args.attributeFilter,
         }),
       );
     } catch (e) {
@@ -126,6 +128,7 @@ export class CodeGraphMcpHost {
     direction?: "outgoing" | "incoming" | "both";
     relationFilter?: EdgeKind[];
     provenanceFilter?: Provenance[];
+    attributeFilter?: AttributeFilter[];
     allowStale?: boolean;
   }) {
     try {
@@ -157,11 +160,22 @@ export const generateSchema = {
   rootLabel: z.string().optional(),
 };
 
+/** Attribute conditions (AND): presence by default, `present: false` for absence. */
+const attributeFilterSchema = z
+  .array(z.object({
+    name: z.string().min(1).describe("Attribute name; namespace and `Attribute` suffix optional (HttpGet)."),
+    present: z.boolean().optional().describe("false = node lacks the attribute. Default true."),
+    argument: z.string().min(1).optional().describe("Named argument the attribute must have (or lack), e.g. Summary."),
+  }))
+  .optional()
+  .describe("Only class/method nodes carrying (or lacking) these attributes; all conditions must hold.");
+
 export const querySchema = {
   question: z.string(),
   allowStale: z.boolean().optional(),
   limit: z.number().int().min(1).max(MAX_QUERY_LIMIT).optional(),
   cursor: z.string().min(1).max(512).optional(),
+  attributeFilter: attributeFilterSchema,
 };
 
 export const nodeSchema = {
@@ -181,6 +195,7 @@ export const neighborsSchema = {
   provenanceFilter: z
     .array(z.enum(["EXTRACTED", "INFERRED", "AMBIGUOUS"]))
     .optional(),
+  attributeFilter: attributeFilterSchema,
   allowStale: z.boolean().optional(),
 };
 
