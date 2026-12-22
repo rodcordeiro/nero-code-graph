@@ -194,6 +194,7 @@ export class Caller {
 describe("TypeScript optional and element calls", () => {
   it("treats x?.m(), x.m?.(), x.m!() and x['m']() as x.m(), and never guesses a computed key", async () => {
     const cg = await graph({
+      "tsconfig.json": '{ "compilerOptions": { "strict": true } }',
       "A.ts": "export class A { run() {} }\n",
       "Caller.ts": `import { A } from "./A.js";
 export class Caller {
