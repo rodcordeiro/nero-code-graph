@@ -4,8 +4,17 @@
 
 **Blocked by:** 16 (marca de código de teste).
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Fixture: método de produção alcançado só por teste (fora da lista) e método de produção não alcançado (na lista); métodos de teste nunca aparecem na lista.
-- [ ] O indicador aparece no status com a profundidade usada.
-- [ ] Testes no seam `CodeGraph`. Não subir a versão. `npm test` e typecheck verdes.
+- [x] Fixture: método de produção alcançado só por teste (fora da lista) e método de produção não alcançado (na lista); métodos de teste nunca aparecem na lista.
+- [x] O indicador aparece no status com a profundidade usada.
+- [x] Testes no seam `CodeGraph`. Não subir a versão. `npm test` e typecheck verdes.
+
+## Notas de implementação
+
+- `stats.productionMethodsWithoutTestPath` = `{ count, depth, sampleIds }` (até 10 ids, ordenados), calculado no rebuild do extrator `dotnet-ast` e repassado sem mudança ao bloco `quality` do `status()`.
+- BFS multi-origem a partir de todos os métodos com `testCode`, seguindo só `calls` e `dispatches` (direção from→to). Métodos de teste nunca entram na lista.
+- **Hipótese:** não existia "profundidade máxima configurada" no código (`shortestPath` não tem limite). Foi criada a opção do extrator `testPathMaxDepth` com padrão `DEFAULT_TEST_PATH_MAX_DEPTH = 10`. Não exposta no host MCP nem na CLI (só via opções do extrator); revisar o padrão na validação manual do GrupoSonda.Cupom.
+- **Hipótese:** "método de produção" = nó `method` sem a marca `testCode` (mesma regra do filtro do ticket 16).
+- Limite conhecido: ids de método são por arquivo + nome, então homônimos no mesmo arquivo colapsam num nó (comportamento existente).
+- Versão do extrator não subiu (ticket 18). Teste: `tests/codegraph/dotnet-test-path.test.ts`.

@@ -28,7 +28,16 @@ export type DotnetAstExtractorOptions = {
    * added to {@link DEFAULT_ENTRYPOINT_ATTRIBUTES}. Namespace and `Attribute` suffix are optional.
    */
   entrypointAttributes?: string[];
+  /**
+   * Maximum BFS depth (hops over `calls`/`dispatches` from test methods) for
+   * `stats.productionMethodsWithoutTestPath` (spec 003, story 21). Default
+   * {@link DEFAULT_TEST_PATH_MAX_DEPTH}.
+   */
+  testPathMaxDepth?: number;
 };
+
+/** Default maximum depth of the test-reach BFS (hypothesis: no configured depth existed before). */
+export const DEFAULT_TEST_PATH_MAX_DEPTH = 10;
 
 function listCsFiles(root: string, exts: Set<string> = CODE_EXTS): string[] {
   const out: string[] = [];
@@ -862,6 +871,46 @@ const WITHOUT_CALLS_ORDER: MethodWithoutCallsReason[] =
   ["entrypoint", "interfaceMemberWithoutCallers", "implementationWithoutInbound", "unexplained"];
 
 /**
+ * Production methods without test path (spec 003, stories 20-21): a multi-source BFS from every
+ * `testCode` method over `calls` and `dispatches`, stopping after `maxDepth` hops. Every method
+ * node without the mark that the BFS does not reach is listed; test methods never are.
+ *
+ * @param nodes Graph nodes (method nodes carry the `testCode` mark).
+ * @param edges Graph edges (only `calls`/`dispatches` are followed).
+ * @param maxDepth Maximum number of hops from a test method.
+ * @returns Count, depth used and up to `SAMPLE_LIMIT` sorted ids.
+ */
+function productionMethodsWithoutTestPath(
+  nodes: GraphNode[],
+  edges: GraphEdge[],
+  maxDepth: number,
+): SampledCount & { depth: number } {
+  const adjacency = new Map<string, string[]>();
+  for (const edge of edges) {
+    if (edge.kind !== "calls" && edge.kind !== "dispatches") continue;
+    const list = adjacency.get(edge.from) ?? [];
+    list.push(edge.to);
+    adjacency.set(edge.from, list);
+  }
+  const methods = nodes.filter(node => node.kind === "method");
+  let frontier = methods.filter(node => node.testCode === true).map(node => node.id);
+  const reached = new Set(frontier);
+  for (let depth = 0; depth < maxDepth && frontier.length; depth++) {
+    const next: string[] = [];
+    for (const id of frontier) {
+      for (const to of adjacency.get(id) ?? []) {
+        if (reached.has(to)) continue;
+        reached.add(to);
+        next.push(to);
+      }
+    }
+    frontier = next;
+  }
+  const without = methods.filter(node => node.testCode !== true && !reached.has(node.id)).map(node => node.id).sort();
+  return { count: without.length, depth: maxDepth, sampleIds: without.slice(0, SAMPLE_LIMIT) };
+}
+
+/**
  * Classify method nodes with no incoming `calls`/`dispatches` (spec 002, slice 9). Runs after every
  * edge is emitted. Reasons, strongest first:
  * - `entrypoint`: `Main`, an entry-point attribute (`entrypointAttributes`), or an `override` whose base member is not found
@@ -1512,6 +1561,8 @@ export class DotnetAstExtractor implements Extractor {
       extractorId: this.id, extractorVersion: this.version, nodes, edges,
       stats: { nodeCount: nodes.length, edgeCount: edges.length, unresolvedBases, unresolvedCalls,
         namespaceImportsSkipped, unresolvedTypeUses,
-        dispatchLinks: edges.filter(edge => edge.kind === "dispatches").length, ...withoutCalls } };
+        dispatchLinks: edges.filter(edge => edge.kind === "dispatches").length, ...withoutCalls,
+        productionMethodsWithoutTestPath: productionMethodsWithoutTestPath(nodes, edges,
+          this.options.testPathMaxDepth ?? DEFAULT_TEST_PATH_MAX_DEPTH) } };
   }
 }
