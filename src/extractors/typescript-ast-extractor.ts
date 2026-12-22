@@ -36,7 +36,7 @@ export class TypescriptAstExtractor implements Extractor {
   }): Promise<GraphDocument> {
     const root = resolve(this.options.boundRoot);
     const files = listTsFiles(root);
-    const program = createBoundProgram(root, files);
+    const { program, modules } = createBoundProgram(root, files);
     const checker = program.getTypeChecker();
     const draft = new GraphDraft();
 
@@ -51,7 +51,7 @@ export class TypescriptAstExtractor implements Extractor {
     // Every node and import exists before the passes that resolve against them.
     const importedBy = new Map<SourceUnit, ReadonlySet<string>>();
     for (const unit of units) {
-      importedBy.set(unit, collectImports(unit, draft, root));
+      importedBy.set(unit, collectImports(unit, draft, root, modules));
       collectNodes(unit, draft);
     }
     for (const unit of units) collectCalls(unit, draft, checker, importedBy.get(unit)!);
