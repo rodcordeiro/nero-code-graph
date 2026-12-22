@@ -68,6 +68,23 @@ describe("MCP host cg_* tools", () => {
     expect(await matched("test")).toEqual([]);
   });
 
+  it("accepts attribute filters on query and neighbors, and forwards them", async () => {
+    for (const schema of [z.object(neighborsSchema), z.object(querySchema)]) {
+      const base = { nodeId: "x", question: "x" };
+      expect(schema.safeParse({ ...base, attributeFilter: [{ name: "SwaggerOperation", present: false, argument: "Summary" }] }).success).toBe(true);
+      expect(schema.safeParse({ ...base, attributeFilter: [{ present: false }] }).success).toBe(false);
+    }
+    const h = host(true);
+    await h.cg_generate_graph({});
+    const neighbors = await h.cg_get_neighbors({
+      nodeId: "method:src/orders/OrderService.ts#PlaceOrder", direction: "incoming", relationFilter: ["calls"],
+      attributeFilter: [{ name: "HttpGet" }],
+    });
+    expect(JSON.parse(neighbors.content[0].text).payload.hops).toEqual([]);
+    const query = await h.cg_query_graph({ question: "PlaceOrder", attributeFilter: [{ name: "HttpGet" }] });
+    expect(JSON.parse(query.content[0].text).payload.matchedNodeIds).toEqual([]);
+  });
+
   it("refuses generate when mutations disabled", async () => {
     const h = host(false);
     const res = await h.cg_generate_graph({});

@@ -8,6 +8,8 @@ import {
   type GraphDocument,
   type GraphEdge,
   type GraphNode,
+  type AttributeArgument,
+  type NodeAttribute,
   type SampledCount,
   type MethodWithoutCallsReason,
   type UnresolvedCallReason,
@@ -74,6 +76,8 @@ type ClassHit = {
   name: string; kind: string; generic: boolean; arity: number; base: string | null; line: number;
   /** Every type reference of the base list (generic arguments kept, `where` dropped). */
   bases: string[];
+  /** Attributes declared right before the type declaration. */
+  attributes: NodeAttribute[];
   bodyStart: number; bodyEnd: number;
 };
 type MethodHit = {
@@ -86,8 +90,8 @@ type MethodHit = {
   generic: boolean;
   /** Interface named in an explicit implementation (`void IFoo.M()`). */
   explicitInterface?: string;
-  /** Attribute names applied to the declaration, without namespace or `Attribute` suffix. */
-  attributes: string[];
+  /** Attributes declared right before the method declaration. */
+  attributes: NodeAttribute[];
   bodyStart: number;
   bodyEnd: number;
 };
@@ -260,7 +264,7 @@ function baseList(header: string): string[] {
 }
 
 /** Locate type bodies without interpreting literals or comments. */
-function extractClasses(masked: string): ClassHit[] {
+function extractClasses(masked: string, raw: string): ClassHit[] {
   const hits: ClassHit[] = [];
   for (const m of masked.matchAll(new RegExp(CLASS_RE.source, "g"))) {
     const bodyStart = masked.indexOf("{", m.index + m[0].length);
@@ -274,34 +278,112 @@ function extractClasses(masked: string): ClassHit[] {
     const typeParameters = header.startsWith("<") ? header.slice(1, matching(header, 0, "<", ">")) : "";
     hits.push({ name: m[2], kind: m[1].replace(/\s+/g, " "), generic: header.startsWith("<"),
       arity: typeParameters ? genericArity(typeParameters) : 0, bases: baseList(header),
-      base: reference ?? (header ? "" : null), line: lineAt(masked, m.index), bodyStart, bodyEnd });
+      base: reference ?? (header ? "" : null), line: lineAt(masked, m.index),
+      attributes: attributesBefore(masked, raw, typeDeclarationStart(masked, m.index)), bodyStart, bodyEnd });
   }
   return hits;
 }
 
+const TYPE_MODIFIERS = /\b(?:public|protected|private|internal|static|sealed|abstract|partial|readonly|ref|unsafe|new|file)\s*$/;
+
+/** Start of a type declaration: the keyword offset moved back over its modifiers. */
+function typeDeclarationStart(masked: string, keyword: number): number {
+  let start = keyword;
+  for (let hit = masked.slice(0, start).match(TYPE_MODIFIERS); hit; hit = masked.slice(0, start).match(TYPE_MODIFIERS)) {
+    start = hit.index!;
+  }
+  return start;
+}
+
 /**
- * Names of the attribute lists right before a declaration (`[Fact]`, `[Theory, InlineData(1)]`,
- * `[Xunit.FactAttribute]`), normalized to the bare name without the `Attribute` suffix.
+ * Top-level comma-separated spans of `[from, to)` in masked `text`; spans blank in `raw` (same
+ * offsets) are dropped. Masked string literals are blank, so emptiness is judged on `raw`.
+ */
+function topLevelSpans(text: string, raw: string, from: number, to: number): Array<[number, number]> {
+  const spans: Array<[number, number]> = [];
+  let depth = 0;
+  let start = from;
+  for (let i = from; i < to; i++) {
+    const c = text[i];
+    if ("<([{".includes(c)) depth++;
+    else if (">)]}".includes(c)) depth--;
+    else if (c === "," && depth === 0) {
+      spans.push([start, i]);
+      start = i + 1;
+    }
+  }
+  spans.push([start, to]);
+  return spans.filter(([a, b]) => raw.slice(a, b).trim());
+}
+
+const NUMBER = /^-?(?:0[xX][\da-fA-F_]+|0[bB][01_]+|(?:\d[\d_]*)?\.?\d[\d_]*(?:[eE][+-]?\d+)?)(?:[uU][lL]?|[lL][uU]?|[fFdDmM])?$/;
+const ESCAPES: Record<string, string> = { n: "\n", t: "\t", r: "\r", "0": "\0" };
+
+/**
+ * Value of one attribute argument from its raw source text (`expr` trimmed): string, number and
+ * boolean literals, and the operand of `nameof`/`typeof`; anything else is an expression.
+ */
+function attributeValue(expr: string): Omit<AttributeArgument, "name"> {
+  if (/^"(?:[^"\\\n]|\\.)*"$/.test(expr)) {
+    return { kind: "string", value: expr.slice(1, -1).replace(/\\(.)/g, (_, c: string) => ESCAPES[c] ?? c) };
+  }
+  if (/^@"(?:[^"]|"")*"$/.test(expr)) return { kind: "string", value: expr.slice(2, -1).replace(/""/g, '"') };
+  if (expr === "true" || expr === "false") return { kind: "boolean", value: expr === "true" };
+  if (NUMBER.test(expr)) {
+    const digits = expr.replace(/_/g, "").replace(/(?:[uU][lL]?|[lL][uU]?|[fFdDmM])$/, "");
+    const value = Number(digits);
+    if (Number.isFinite(value)) return { kind: "number", value };
+  }
+  const operator = expr.match(/^(nameof|typeof)\s*\(([\s\S]*)\)$/);
+  if (operator) return { kind: operator[1] as "nameof" | "typeof", value: operator[2].replace(/\s+/g, "") };
+  return { kind: "expression" };
+}
+
+/** Attribute targets that apply to the declaration itself (`[method: X]`, `[type: X]`). */
+const DECLARATION_TARGETS = new Set(["method", "type"]);
+
+/**
+ * Attribute lists right before a declaration (`[A]`, `[A, B(1)]`, several lists), in source
+ * order. Spans come from the masked text; literal values are read from `raw` at the same offsets.
  * Inside a type body, a `]` right before a member declaration can only close an attribute list.
  */
-function attributesBefore(masked: string, start: number): string[] {
-  const names: string[] = [];
+function attributesBefore(masked: string, raw: string, start: number): NodeAttribute[] {
+  const lists: NodeAttribute[][] = [];
   let end = lastNonSpace(masked, start - 1);
   while (end >= 0 && masked[end] === "]") {
     const open = matchingBack(masked, end, "[", "]");
     if (open < 0) break;
-    const list = masked.slice(open + 1, end).replace(/^\s*\w+\s*:/, "");
-    for (const attribute of splitTopLevel(list)) {
-      const name = attribute.replace(/\(.*$/s, "").trim().split(".").pop()!.replace(/Attribute$/, "");
-      if (name) names.push(name);
+    const list: NodeAttribute[] = [];
+    let from = open + 1;
+    const target = masked.slice(from, end).match(/^\s*(\w+)\s*:(?!:)/);
+    if (target) from += target[0].length;
+    if (!target || DECLARATION_TARGETS.has(target[1])) {
+      for (const [a, b] of topLevelSpans(masked, raw, from, end)) {
+        const text = masked.slice(a, b);
+        const paren = text.indexOf("(");
+        const originalName = (paren < 0 ? text : text.slice(0, paren)).replace(/\s+/g, "");
+        const name = originalName.replace(/^global::/, "").split(".").pop()!.replace(/Attribute$/, "");
+        if (!name) continue;
+        const args: AttributeArgument[] = [];
+        if (paren >= 0) {
+          const close = matching(masked, a + paren, "(", ")");
+          for (const [x, y] of close < 0 ? [] : topLevelSpans(masked, raw, a + paren + 1, close)) {
+            const named = masked.slice(x, y).match(/^\s*([A-Za-z_]\w*)\s*(?:=(?!=)|:(?!:))/);
+            const value = attributeValue(raw.slice(named ? x + named[0].length : x, y).trim());
+            args.push(named ? { name: named[1], ...value } : value);
+          }
+        }
+        list.push({ name, originalName, arguments: args });
+      }
     }
+    lists.unshift(list);
     end = lastNonSpace(masked, open - 1);
   }
-  return names;
+  return lists.flat();
 }
 
 /** Only immediate class declarations become method nodes; retain exact body spans. */
-function extractMethods(masked: string, classes: ClassHit[]): MethodHit[] {
+function extractMethods(masked: string, raw: string, classes: ClassHit[]): MethodHit[] {
   const methods: MethodHit[] = [];
   const depth = depths(masked);
   const re = new RegExp(String.raw`\b(${MODIFIERS})(${TYPE})\s+((?:global::)?(?:[A-Za-z_]\w*(?:\s*<[^;{}()=]+>)?\s*\.\s*)*)([A-Za-z_]\w*)\s*(<[^;{}()]+>)?\s*\(`, "g");
@@ -325,7 +407,7 @@ function extractMethods(masked: string, classes: ClassHit[]): MethodHit[] {
     } else if (masked[start] === ";") end = start;
     if (end < 0 || end > owner.bodyEnd) continue;
     methods.push({ name, line: lineAt(masked, m.index), owner, explicitInterface,
-      attributes: attributesBefore(masked, m.index), modifiers: m[1].trim().split(/\s+/), generic: Boolean(m[5]),
+      attributes: attributesBefore(masked, raw, m.index), modifiers: m[1].trim().split(/\s+/), generic: Boolean(m[5]),
       returnType: m[2].replace(/\s+/g, ""), parameters: masked.slice(paramStart + 1, paramEnd),
       bodyStart: start, bodyEnd: end });
   }
@@ -547,7 +629,7 @@ function readProjects(root: string): Map<string, boolean> {
  * framework, or one of its methods carries a known test attribute.
  */
 function isTestSource(source: Source, projects: Map<string, boolean>): boolean {
-  if (source.methods.some(method => method.attributes.some(name => TEST_ATTRIBUTES.has(name)))) return true;
+  if (source.methods.some(method => method.attributes.some(attribute => TEST_ATTRIBUTES.has(attribute.name)))) return true;
   const parent = (path: string) => path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
   for (let dir = parent(source.path); ; dir = parent(dir)) {
     const test = projects.get(dir);
@@ -597,7 +679,7 @@ function classifyMethodsWithoutCalls(
   };
   const reasonOf = (source: Source, method: MethodHit): MethodWithoutCallsReason => {
     const override = method.modifiers.includes("override");
-    if (method.name === "Main" || method.attributes.some(name => TEST_ATTRIBUTES.has(name))) return "entrypoint";
+    if (method.name === "Main" || method.attributes.some(attribute => TEST_ATTRIBUTES.has(attribute.name))) return "entrypoint";
     if (override && !overridesLocalMember(source, method)) return "entrypoint";
     if (method.owner.kind === "interface") return "interfaceMemberWithoutCallers";
     if (method.explicitInterface || override) return "implementationWithoutInbound";
@@ -831,8 +913,8 @@ export class DotnetAstExtractor implements Extractor {
     const sources: Source[] = listCsFiles(root).sort().map(abs => {
       const raw = readFileSync(abs, "utf8");
       const text = maskLiterals(raw);
-      const classes = extractClasses(text);
-      return { path: rel(root, abs), text, raw, classes, methods: extractMethods(text, classes),
+      const classes = extractClasses(text, raw);
+      return { path: rel(root, abs), text, raw, classes, methods: extractMethods(text, raw, classes),
         namespace: extractNamespace(text), usings: extractUsings(text) };
     });
     const projects = readProjects(root);
@@ -845,18 +927,25 @@ export class DotnetAstExtractor implements Extractor {
     const addEdge = (edge: GraphEdge) => {
       edgeMap.set(JSON.stringify(edge), edge);
     };
-    const addNode = (id: string, kind: GraphNode["kind"], name: string, source: Source, line: number) => {
-      if (!nodeMap.has(id)) nodeMap.set(id, { id, kind, name, location: { file: source.path, line }, language: "csharp",
-        ...(kind !== "file" && testSources.has(source) ? { testCode: true } : {}) });
+    const addNode = (id: string, kind: GraphNode["kind"], name: string, source: Source, line: number,
+      attributes: NodeAttribute[] = []) => {
+      const node: GraphNode = nodeMap.get(id) ?? { id, kind, name, location: { file: source.path, line }, language: "csharp",
+        ...(kind !== "file" && testSources.has(source) ? { testCode: true } : {}) };
+      nodeMap.set(id, node);
+      // Collapsed ids (partial types, overloads) carry the union of their declarations' attributes.
+      for (const attribute of attributes) {
+        const known = node.attributes ?? [];
+        if (!known.some(other => JSON.stringify(other) === JSON.stringify(attribute))) node.attributes = [...known, attribute];
+      }
     };
     for (const source of sources) {
       addNode(fileId(source), "file", source.path.split("/").pop()!, source, 1);
       for (const cls of source.classes) {
-        addNode(classId(source, cls), "class", cls.name, source, cls.line);
+        addNode(classId(source, cls), "class", cls.name, source, cls.line, cls.attributes);
         addEdge({ from: fileId(source), to: classId(source, cls), kind: "contains", provenance: "EXTRACTED", evidence: { file: source.path, line: cls.line } });
       }
       for (const method of source.methods) {
-        addNode(methodId(source, method), "method", method.name, source, method.line);
+        addNode(methodId(source, method), "method", method.name, source, method.line, method.attributes);
         addEdge({ from: classId(source, method.owner), to: methodId(source, method), kind: "method", provenance: "EXTRACTED", evidence: { file: source.path, line: method.line } });
       }
     }

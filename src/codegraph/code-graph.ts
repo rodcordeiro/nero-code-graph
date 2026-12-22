@@ -82,12 +82,26 @@ function testCodePredicate(doc: GraphDocument, filter?: TestCodeFilter): ((id: s
   return filter === "test" ? (id) => tests.has(id) : (id) => !tests.has(id);
 }
 
+/**
+ * Attribute condition on a node (spec 003). `name` is compared normalized (no namespace, no
+ * `Attribute` suffix). `present` (default true) asks for presence or absence; with `argument`,
+ * the condition is "has (or lacks) this attribute with this named argument". Only `class` and
+ * `method` nodes can satisfy a filter, absence included.
+ */
+export type AttributeFilter = {
+  name: string;
+  present?: boolean;
+  argument?: string;
+};
+
 export type NeighborQuery = {
   nodeId: string;
   direction?: "outgoing" | "incoming" | "both";
   relationFilter?: EdgeKind[];
   provenanceFilter?: Provenance[];
   testCodeFilter?: TestCodeFilter;
+  /** Every condition must hold on the neighbor node (the other end of the edge). */
+  attributeFilter?: AttributeFilter[];
   allowStale?: boolean;
 };
 
@@ -99,6 +113,8 @@ export const DEFAULT_QUERY_LIMIT = 25;
 export const MAX_QUERY_LIMIT = 100;
 
 export type KeywordQueryOptions = QueryOptions & {
+  /** Every condition must hold on a matched node; hops follow the filtered matches. */
+  attributeFilter?: AttributeFilter[];
   /** Maximum entries in each result array (1–100, default 25). */
   limit?: number;
   /** Opaque continuation returned by the preceding page of this query. */
@@ -117,6 +133,26 @@ export type KeywordQueryPayload = {
     nextCursor?: string;
   };
 };
+
+/** Bare attribute name: no `global::`, namespace or `Attribute` suffix. */
+function attributeKey(name: string): string {
+  return name.replace(/\s+/g, "").replace(/^global::/, "").split(".").pop()!.replace(/Attribute$/, "");
+}
+
+/**
+ * Whether `node` satisfies every attribute condition. No filter (or an empty one) accepts any
+ * node; otherwise only `class`/`method` nodes qualify.
+ */
+export function matchesAttributeFilter(node: GraphNode | undefined, filter?: AttributeFilter[]): boolean {
+  if (!filter?.length) return true;
+  if (!node || (node.kind !== "class" && node.kind !== "method")) return false;
+  return filter.every(({ name, present = true, argument }) => {
+    const key = attributeKey(name);
+    const found = (node.attributes ?? []).some(attribute => attribute.name === key &&
+      (argument === undefined || attribute.arguments.some(arg => arg.name === argument)));
+    return found === present;
+  });
+}
 
 function contentHash(doc: GraphDocument): string {
   return createHash("sha256")
@@ -247,6 +283,7 @@ export class CodeGraph {
     if (blocked) return blocked;
     const direction = query.direction ?? "both";
     const keep = testCodePredicate(doc, query.testCodeFilter);
+    const nodes = query.attributeFilter?.length ? new Map(doc.nodes.map((n) => [n.id, n])) : undefined;
     const hops: QueryHop[] = [];
     for (const edge of doc.edges) {
       if (keep && !(keep(edge.from) && keep(edge.to))) continue;
@@ -266,6 +303,7 @@ export class CodeGraph {
         (direction === "incoming" || direction === "both") &&
         edge.to === query.nodeId;
       if (!out && !inn) continue;
+      if (nodes && !matchesAttributeFilter(nodes.get(out ? edge.to : edge.from), query.attributeFilter)) continue;
       hops.push({
         from: edge.from,
         to: edge.to,
@@ -343,6 +381,7 @@ export class CodeGraph {
       .update(JSON.stringify({
         question,
         testCodeFilter: options?.testCodeFilter ?? "both",
+        attributeFilter: options?.attributeFilter,
         target: doc.target,
         builtAt: doc.builtAt,
         sourceFingerprint: doc.sourceFingerprint,
@@ -381,7 +420,7 @@ export class CodeGraph {
     const matched = doc.nodes.filter((n) => {
       if (keep && !keep(n.id)) return false;
       const hay = `${n.id} ${n.name}`.toLowerCase();
-      return tokens.some((t) => hay.includes(t));
+      return tokens.some((t) => hay.includes(t)) && matchesAttributeFilter(n, options?.attributeFilter);
     });
     const ids = new Set(matched.map((n) => n.id));
     const hops: QueryHop[] = [];
