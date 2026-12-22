@@ -4,9 +4,12 @@ import { extname, join, relative, resolve } from "node:path";
 import { makeNodeId } from "../contracts/node-id.js";
 import {
   GRAPH_SCHEMA_VERSION,
+  METHODS_WITHOUT_CALLS_SAMPLE_LIMIT,
   type GraphDocument,
   type GraphEdge,
   type GraphNode,
+  type MethodsWithoutCallsBucket,
+  type MethodWithoutCallsReason,
 } from "../contracts/types.js";
 import type { Extractor } from "../codegraph/ports.js";
 
@@ -250,6 +253,8 @@ type MethodHit = {
   generic: boolean;
   /** Interface named in an explicit implementation (`void IFoo.M()`). */
   explicitInterface?: string;
+  /** Attribute names applied to the declaration, without namespace or `Attribute` suffix. */
+  attributes: string[];
   bodyStart: number;
   bodyEnd: number;
 };
@@ -441,6 +446,27 @@ function extractClasses(masked: string): ClassHit[] {
   return hits;
 }
 
+/**
+ * Names of the attribute lists right before a declaration (`[Fact]`, `[Theory, InlineData(1)]`,
+ * `[Xunit.FactAttribute]`), normalized to the bare name without the `Attribute` suffix.
+ * Inside a type body, a `]` right before a member declaration can only close an attribute list.
+ */
+function attributesBefore(masked: string, start: number): string[] {
+  const names: string[] = [];
+  let end = lastNonSpace(masked, start - 1);
+  while (end >= 0 && masked[end] === "]") {
+    const open = matchingBack(masked, end, "[", "]");
+    if (open < 0) break;
+    const list = masked.slice(open + 1, end).replace(/^\s*\w+\s*:/, "");
+    for (const attribute of splitTopLevel(list)) {
+      const name = attribute.replace(/\(.*$/s, "").trim().split(".").pop()!.replace(/Attribute$/, "");
+      if (name) names.push(name);
+    }
+    end = lastNonSpace(masked, open - 1);
+  }
+  return names;
+}
+
 /** Only immediate class declarations become method nodes; retain exact body spans. */
 function extractMethods(masked: string, classes: ClassHit[]): MethodHit[] {
   const methods: MethodHit[] = [];
@@ -466,7 +492,7 @@ function extractMethods(masked: string, classes: ClassHit[]): MethodHit[] {
     } else if (masked[start] === ";") end = start;
     if (end < 0 || end > owner.bodyEnd) continue;
     methods.push({ name, line: lineAt(masked, m.index), owner, explicitInterface,
-      modifiers: m[1].trim().split(/\s+/), generic: Boolean(m[5]),
+      attributes: attributesBefore(masked, m.index), modifiers: m[1].trim().split(/\s+/), generic: Boolean(m[5]),
       returnType: m[2].replace(/\s+/g, ""), parameters: masked.slice(paramStart + 1, paramEnd),
       bodyStart: start, bodyEnd: end });
   }
@@ -651,6 +677,76 @@ function emitTypeRelations(
     }
   }
   return unresolvedBases;
+}
+
+/** Test-framework attributes that mark a method as an entry point (xUnit, NUnit, MSTest). */
+const TEST_ATTRIBUTES = new Set(["Fact", "Theory", "Test", "TestCase", "TestMethod", "DataTestMethod"]);
+
+/** Strongest reason first: a collapsed id takes the reason of its strongest declaration. */
+const WITHOUT_CALLS_ORDER: MethodWithoutCallsReason[] =
+  ["entrypoint", "interfaceMemberWithoutCallers", "implementationWithoutInbound", "unexplained"];
+
+/**
+ * Classify method nodes with no incoming `calls`/`dispatches` (spec 002, slice 9). Runs after every
+ * edge is emitted. Reasons, strongest first:
+ * - `entrypoint`: `Main`, a known test attribute, or an `override` whose base member is not found
+ *   in the local base-class chain (base not resolved in the checkout, e.g. `BackgroundService`);
+ * - `interfaceMemberWithoutCallers`: a member declared on an interface;
+ * - `implementationWithoutInbound`: an explicit interface implementation, an `override` of a local
+ *   base member, or a public instance method of a type with a base reference that does not resolve
+ *   locally (an external interface such as `IDisposable` may require it);
+ * - `unexplained`: anything else (dead-code candidate).
+ * Also reports `interfaceMethodsWithoutImplementation`: instance interface members with no outgoing
+ * `dispatches`, whether or not the interface has any local relation (story 47).
+ */
+function classifyMethodsWithoutCalls(
+  sources: Source[],
+  hierarchy: ReturnType<typeof indexHierarchy>,
+  methodId: (source: Source, method: MethodHit) => string,
+  edges: GraphEdge[],
+): {
+  methodsWithoutCalls: Record<MethodWithoutCallsReason, MethodsWithoutCallsBucket>;
+  interfaceMethodsWithoutImplementation: MethodsWithoutCallsBucket;
+} {
+  const inbound = new Set(edges.filter(e => e.kind === "calls" || e.kind === "dispatches").map(e => e.to));
+  const dispatching = new Set(edges.filter(e => e.kind === "dispatches").map(e => e.from));
+  const hasExternalBase = (source: Source, cls: ClassHit) =>
+    cls.bases.some(reference => !hierarchy.lookup({ source, owner: cls }, reference));
+  const overridesLocalMember = (source: Source, method: MethodHit) => {
+    const seen = new Set<ClassHit>();
+    for (let level = hierarchy.baseOf({ source, owner: method.owner }); level && !seen.has(level.owner);
+      level = hierarchy.baseOf(level)) {
+      seen.add(level.owner);
+      if (hierarchy.methods.get(level.owner)?.has(method.name)) return true;
+    }
+    return false;
+  };
+  const reasonOf = (source: Source, method: MethodHit): MethodWithoutCallsReason => {
+    const override = method.modifiers.includes("override");
+    if (method.name === "Main" || method.attributes.some(name => TEST_ATTRIBUTES.has(name))) return "entrypoint";
+    if (override && !overridesLocalMember(source, method)) return "entrypoint";
+    if (method.owner.kind === "interface") return "interfaceMemberWithoutCallers";
+    if (method.explicitInterface || override) return "implementationWithoutInbound";
+    if (method.modifiers.includes("public") && !method.modifiers.includes("static") &&
+      hasExternalBase(source, method.owner)) return "implementationWithoutInbound";
+    return "unexplained";
+  };
+  const byId = new Map<string, MethodWithoutCallsReason>();
+  const ports = new Set<string>();
+  for (const source of sources) for (const method of source.methods) {
+    const id = methodId(source, method);
+    if (method.owner.kind === "interface" && !method.modifiers.includes("static") && !dispatching.has(id)) ports.add(id);
+    if (inbound.has(id)) continue;
+    const reason = reasonOf(source, method);
+    const previous = byId.get(id);
+    if (!previous || WITHOUT_CALLS_ORDER.indexOf(reason) < WITHOUT_CALLS_ORDER.indexOf(previous)) byId.set(id, reason);
+  }
+  const bucket = (members: string[]): MethodsWithoutCallsBucket =>
+    ({ count: members.length, sampleIds: members.sort().slice(0, METHODS_WITHOUT_CALLS_SAMPLE_LIMIT) });
+  const methodsWithoutCalls = Object.fromEntries(WITHOUT_CALLS_ORDER.map(reason =>
+    [reason, bucket([...byId].filter(([, r]) => r === reason).map(([id]) => id))])) as
+    Record<MethodWithoutCallsReason, MethodsWithoutCallsBucket>;
+  return { methodsWithoutCalls, interfaceMethodsWithoutImplementation: bucket([...ports]) };
 }
 
 /**
@@ -1144,10 +1240,11 @@ export class DotnetAstExtractor implements Extractor {
     }
     const nodes = [...nodeMap.values()];
     const edges = [...edgeMap.values()];
+    const withoutCalls = classifyMethodsWithoutCalls(sources, hierarchy, methodId, edges);
     return { schemaVersion: GRAPH_SCHEMA_VERSION, target: { repoKey: input.repoKey, rootLabel: input.rootLabel },
       builtAt: new Date().toISOString(), sourceFingerprint: fingerprintDotnetSources(root),
       extractorId: this.id, extractorVersion: this.version, nodes, edges,
       stats: { nodeCount: nodes.length, edgeCount: edges.length, unresolvedBases,
-        dispatchLinks: edges.filter(edge => edge.kind === "dispatches").length } };
+        dispatchLinks: edges.filter(edge => edge.kind === "dispatches").length, ...withoutCalls } };
   }
 }

@@ -99,6 +99,11 @@ export type GraphStats = {
   /** `dispatches` links emitted (interface → impl, request → handler, method group). */
   dispatchLinks?: number;
   methodsWithoutCalls?: Record<MethodWithoutCallsReason, MethodsWithoutCallsBucket>;
+  /**
+   * Instance interface members with no outgoing `dispatches` (no local implementation found),
+   * including interfaces with no local relation at all (adapter outside the checkout).
+   */
+  interfaceMethodsWithoutImplementation?: MethodsWithoutCallsBucket;
 };
 
 export type StorageLocation = {

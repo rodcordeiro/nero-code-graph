@@ -54,8 +54,10 @@ export type GraphQuality = Omit<GraphStats, "nodeCount" | "edgeCount"> & {
   ambiguousCallPercent: number;
   /**
    * Methods of interfaces with no outgoing `dispatches` (no local implementation found).
-   * Interfaces are recognised only through edges: targets of `implements`, closed over
-   * interface-to-interface `inherits`. An interface with no such edge is not counted.
+   * Taken from `stats.interfaceMethodsWithoutImplementation.count` when the extractor produces it
+   * (it also sees interfaces with no local relation). Fallback derived from the edges: interfaces
+   * are targets of `implements`, closed over interface-to-interface `inherits`; an interface with
+   * no such edge is not counted.
    */
   interfaceMethodsWithoutDispatches: number;
 };
@@ -108,7 +110,8 @@ function quality(doc: GraphDocument): GraphQuality {
   const ambiguousCalls = calls.filter((e) => e.provenance === "AMBIGUOUS").length;
   return {
     ...extracted,
-    interfaceMethodsWithoutDispatches: interfaceMethodsWithoutDispatches(doc.edges),
+    interfaceMethodsWithoutDispatches:
+      extracted.interfaceMethodsWithoutImplementation?.count ?? interfaceMethodsWithoutDispatches(doc.edges),
     callEdges: calls.length,
     ambiguousCalls,
     ambiguousCallPercent: calls.length ? Math.round((ambiguousCalls / calls.length) * 1000) / 10 : 0,
