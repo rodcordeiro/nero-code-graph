@@ -158,4 +158,17 @@ export class Caller {
     expect(await edgesFrom(cg, "method:Caller.ts#collapsed")).toEqual(["6 method:Twins.ts#twin AMBIGUOUS"]);
     expect(await edgesFrom(cg, "method:Caller.ts#overloaded")).toEqual(["7 method:Caller.ts#format INFERRED"]);
   });
+
+  it("links `super.m` only to a member the local base classes provide", async () => {
+    const cg = await graph({
+      "Base.ts": "export class Base { run() {} }\n",
+      "Caller.ts": `import { Base } from "./Base.js";
+const mix = <T extends new (...args: any[]) => object>(base: T): T => base;
+export class Local extends Base { local() { [1].map(super.run); } }
+export class Mixed extends mix(Base) { mixed() { [1].map(super.run); } }
+`,
+    });
+    expect(await edgesFrom(cg, "method:Caller.ts#local")).toEqual(["3 method:Base.ts#run INFERRED"]);
+    expect(await edgesFrom(cg, "method:Caller.ts#mixed")).toEqual([]);
+  });
 });

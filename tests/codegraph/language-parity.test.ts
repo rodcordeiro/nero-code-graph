@@ -20,6 +20,8 @@ type Scenario = { name: string } & (
     relations?: EdgeKind[];
     /** Kind of the nodes named in `expected`; `method` by default. */
     nodes?: "class" | "method";
+    /** C# member name → its TypeScript name, when the languages' conventions fix different ones. */
+    typescriptNames?: Record<string, string>;
     /** `File#symbol` → its outgoing edges as `File#symbol PROVENANCE`, in any order. */
     expected: Record<string, string[]>;
   }
@@ -237,8 +239,52 @@ const scenarios: Scenario[] = [
     expected: { "Caller#Go": [] },
   },
   { name: "candidate with incompatible arity is discarded", pending: 37 },
-  { name: "interface member dispatches to its implementation", pending: 38 },
-  { name: "command dispatches to its handler", pending: 38 },
+  {
+    name: "interface member dispatches to its implementation",
+    sources: {
+      csharp: {
+        IPort: "namespace Dispatched; public interface IPort { void Run(); void Stop(); }",
+        Base: "namespace Dispatched; public abstract class Base { public void Stop() {} }",
+        Impl: "namespace Dispatched; public class Impl : Base, IPort { public void Run() {} }",
+        Homonym: "namespace Dispatched; public class Homonym { public void Run() {} }",
+      },
+      typescript: {
+        IPort: "export interface IPort { Run(): void; Stop(): void }",
+        Base: "export abstract class Base { Stop() {} }",
+        Impl: "import { Base } from './Base.js'; import { IPort } from './IPort.js'; export class Impl extends Base implements IPort { Run() {} }",
+        Homonym: "export class Homonym { Run() {} }",
+      },
+    },
+    relations: ["dispatches"],
+    expected: { "IPort#Run": ["Impl#Run INFERRED"], "IPort#Stop": ["Base#Stop INFERRED"] },
+  },
+  {
+    name: "command dispatches to its handler",
+    sources: {
+      csharp: {
+        Create: "namespace Commands; public class Create {}",
+        Cancel: "namespace Commands; public class Cancel {}",
+        CreateHandler: "namespace Commands; public class CreateHandler : External.IHandler<Create> { public void Handle(Create c) {} }",
+        CancelHandler: "namespace Commands; public class CancelHandler : External.IHandler<Cancel> { public void Handle(Cancel c) {} }",
+        CancelAudit: "namespace Commands; public class CancelAudit : External.IHandler<Cancel> { public void Handle(Cancel c) {} }",
+        Caller: "namespace Commands; public class Caller { private readonly External.Bus bus; public void One() { bus.Send(new Create()); } public void Two(Cancel c) { bus.Send(c); } }",
+      },
+      typescript: {
+        Create: "export class Create {}",
+        Cancel: "export class Cancel {}",
+        CreateHandler: "import { IHandler } from 'external'; import { Create } from './Create.js'; export class CreateHandler implements IHandler<Create> { handle(c: Create) {} }",
+        CancelHandler: "import { IHandler } from 'external'; import { Cancel } from './Cancel.js'; export class CancelHandler implements IHandler<Cancel> { handle(c: Cancel) {} }",
+        CancelAudit: "import { IHandler } from 'external'; import { Cancel } from './Cancel.js'; export class CancelAudit implements IHandler<Cancel> { handle(c: Cancel) {} }",
+        Caller: "import { Bus } from 'external'; import { Create } from './Create.js'; import { Cancel } from './Cancel.js'; export class Caller { constructor(private bus: Bus) {} One() { this.bus.Send(new Create()); } Two(c: Cancel) { this.bus.Send(c); } }",
+      },
+    },
+    relations: ["dispatches"],
+    typescriptNames: { Handle: "handle" },
+    expected: {
+      "Caller#One": ["CreateHandler#Handle INFERRED"],
+      "Caller#Two": ["CancelAudit#Handle AMBIGUOUS", "CancelHandler#Handle AMBIGUOUS"],
+    },
+  },
   {
     name: "method group passed as a callback dispatches to the method",
     sources: {
@@ -285,7 +331,11 @@ describe.each(["csharp", "typescript"] as const)("language parity: %s", (languag
       return;
     }
     it(scenario.name, async () => {
-      const nodeId = (symbol: string) => `${scenario.nodes ?? "method"}:s${index}/${symbol.replace("#", `.${extension}#`)}`;
+      const names = language === "typescript" ? scenario.typescriptNames : undefined;
+      const nodeId = (symbol: string) => {
+        const named = symbol.replace(/#(\w+)/, (_, name: string) => `.${extension}#${names?.[name] ?? name}`);
+        return `${scenario.nodes ?? "method"}:s${index}/${named}`;
+      };
       for (const [caller, targets] of Object.entries(scenario.expected)) {
         const { payload } = await cg.getNeighbors({
           nodeId: nodeId(caller), direction: "outgoing", relationFilter: scenario.relations ?? ["calls"],

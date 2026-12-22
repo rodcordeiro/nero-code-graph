@@ -43,15 +43,16 @@ function calledName(call: ts.CallExpression): ts.MemberName | undefined {
   return ts.isIdentifier(call.expression) ? call.expression : undefined;
 }
 
-function isSuperMember(name: ts.MemberName): boolean {
+/** Whether the name is `m` in `super.m`. */
+export function isSuperMember(name: ts.MemberName): boolean {
   return ts.isPropertyAccessExpression(name.parent) && name.parent.expression.kind === ts.SyntaxKind.SuperKeyword;
 }
 
 /**
- * Of the methods `super.m()` resolves to, those declared up the local base classes. Past an external
+ * Of the methods `super.m` resolves to, those declared up the local base classes. Past an external
  * base or a mixin nothing is certain: no edge, and never a candidate by name.
  */
-function inheritedMethods(name: ts.Node, ids: string[], draft: GraphDraft, hierarchy: Hierarchy): string[] {
+export function inheritedMethods(name: ts.Node, ids: string[], draft: GraphDraft, hierarchy: Hierarchy): string[] {
   let scope = name.parent;
   // In an object literal, `super` is the literal's prototype and not the base class.
   while (scope && !ts.isClassLike(scope) && !ts.isObjectLiteralExpression(scope)) scope = scope.parent;

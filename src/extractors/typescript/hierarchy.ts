@@ -12,6 +12,8 @@ export type LocalType = {
   id: string;
   /** Every declaration of the type: more than one when declarations merge into the node. */
   declarations: readonly TypeDeclaration[];
+  /** The item of the base list that resolves to it, with its type arguments. */
+  reference: ts.ExpressionWithTypeArguments;
 };
 
 /** Base list of ONE declaration, resolved against the local types. */
@@ -70,7 +72,8 @@ export class Hierarchy {
     const symbol = symbolAt(reference.expression, this.checker);
     const id = symbol?.valueDeclaration && this.draft.classIdOf(symbol.valueDeclaration);
     if (!id) return undefined;
-    return { id, declarations: typeDeclarations(symbol).filter((declared) => this.draft.classIdOf(declared) === id) };
+    const declarations = typeDeclarations(symbol).filter((declared) => this.draft.classIdOf(declared) === id);
+    return { id, declarations, reference };
   }
 
   private localType(reference: ts.ExpressionWithTypeArguments): LocalType | undefined {
@@ -82,7 +85,7 @@ export class Hierarchy {
     }
     const declarations = typeDeclarations(symbol);
     const [id, ...others] = new Set(declarations.map((declared) => this.draft.classIdOf(declared)));
-    return id && !others.length ? { id, declarations } : undefined;
+    return id && !others.length ? { id, declarations, reference } : undefined;
   }
 }
 

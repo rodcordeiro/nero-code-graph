@@ -1,5 +1,7 @@
 import ts from "typescript";
+import { inheritedMethods, isSuperMember } from "./calls.js";
 import { lineOf, type GraphDraft, type SourceUnit } from "./graph-draft.js";
+import type { Hierarchy } from "./hierarchy.js";
 import { callerWithin, resolveMethod } from "./resolve.js";
 
 const ASSIGNMENTS: ReadonlySet<ts.SyntaxKind> = new Set([
@@ -14,7 +16,12 @@ const ASSIGNMENTS: ReadonlySet<ts.SyntaxKind> = new Set([
  * without being called, as an argument, in `m.bind(...)` or assigned to a callback property. The
  * edge goes from the registering method to the referenced one, on the line of the reference.
  */
-export function collectMethodGroups(unit: SourceUnit, draft: GraphDraft, checker: ts.TypeChecker): void {
+export function collectMethodGroups(
+  unit: SourceUnit,
+  draft: GraphDraft,
+  checker: ts.TypeChecker,
+  hierarchy: Hierarchy,
+): void {
   const seen = new Set<string>();
   const visit = (node: ts.Node, outer: string | undefined) => {
     const caller = callerWithin(node, outer, draft);
@@ -22,7 +29,7 @@ export function collectMethodGroups(unit: SourceUnit, draft: GraphDraft, checker
     if (caller && name && !isAccessorRead(name, checker)) {
       const { ids, single } = resolveMethod(name, checker, draft);
       const line = lineOf(unit, node);
-      for (const to of ids) {
+      for (const to of isSuperMember(name) ? inheritedMethods(name, ids, draft, hierarchy) : ids) {
         const key = `${caller}|${to}|${line}`;
         if (seen.has(key)) continue;
         seen.add(key);
