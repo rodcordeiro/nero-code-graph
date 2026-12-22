@@ -4,7 +4,7 @@
 
 **Blocked by:** 27.
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Tabelas vindas do Dapper e do EF, com e sem owner, têm o mesmo `boundaryName` (estender os testes existentes `dotnet-dapper-sql`/`dotnet-ef-core`, sem arquivo novo).
-- [ ] Não subir a versão. `npm test` e typecheck verdes.
+- [x] Tabelas vindas do Dapper e do EF, com e sem owner, têm o mesmo `boundaryName` (estender os testes existentes `dotnet-dapper-sql`/`dotnet-ef-core`, sem arquivo novo).
+- [x] Não subir a versão. `npm test` e typecheck verdes.

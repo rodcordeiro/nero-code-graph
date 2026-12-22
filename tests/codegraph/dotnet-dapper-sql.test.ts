@@ -74,7 +74,8 @@ describe("dotnet-ast SQL do Dapper (spec 004, fatia 5)", () => {
       "writes INFERRED column:ITEM_PEDIDO.QTD",
       "writes INFERRED table:ITEM_PEDIDO",
     ]);
-    expect(await node(cg, "table:ITEM_PEDIDO")).toMatchObject({ kind: "table", name: "ITEM_PEDIDO", owner: "CASADINHA" });
+    expect(await node(cg, "table:ITEM_PEDIDO")).toMatchObject({ kind: "table", name: "ITEM_PEDIDO", owner: "CASADINHA",
+      boundaryName: "ITEM_PEDIDO" });
     expect(await node(cg, "table:ITEM_PEDIDO")).not.toHaveProperty("objectType");
   });
 

@@ -116,7 +116,8 @@ export function extractDapperSql(sources: DapperSource[], commandMethods: readon
         }
         for (const table of parsed.tables) {
           const id = makeNodeId({ kind: "table", symbol: table.name });
-          const node: GraphNode = nodes.get(id) ?? { id, kind: "table", name: table.name.toUpperCase(), location: evidence,
+          const node: GraphNode = nodes.get(id) ?? { id, kind: "table", name: table.name.toUpperCase(),
+            boundaryName: id.slice("table:".length), location: evidence,
             ...(/^VW_/i.test(table.name) ? { objectType: "view" as const } : {}) };
           if (table.owner && !node.owner) node.owner = table.owner;
           nodes.set(id, node);

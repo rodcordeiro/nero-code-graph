@@ -69,7 +69,8 @@ export function extractEfCoreMappings<C extends EfClass, S extends EfSource<C>>(
         const owner = ownerSpan && strings(...ownerSpan);
         const evidence = { file: source.path, line: lineAt(source.text, call.at) };
         const id = makeNodeId({ kind: "table", symbol: name });
-        const node: GraphNode = nodes.get(id) ?? { id, kind: "table", name: name.toUpperCase(), location: evidence };
+        const node: GraphNode = nodes.get(id) ?? { id, kind: "table", name: name.toUpperCase(),
+          boundaryName: id.slice("table:".length), location: evidence };
         if (owner && !node.owner) node.owner = owner;
         nodes.set(id, node);
         addEdge({ from: resolver.classId(entity.source, entity.cls), to: id, kind: "maps_to", provenance: "EXTRACTED", evidence });

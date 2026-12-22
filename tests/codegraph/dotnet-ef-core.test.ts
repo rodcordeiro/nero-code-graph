@@ -43,7 +43,7 @@ public class PedidoMap : IEntityTypeConfiguration<Pedido> {
 }` });
 
     expect(await mapsTo(cg, "class:Domain/Pedido.cs#Pedido")).toEqual(["EXTRACTED table:PEDIDO"]);
-    expect(await node(cg, "table:PEDIDO")).toMatchObject({ kind: "table", name: "PEDIDO", owner: "CASADINHA" });
+    expect(await node(cg, "table:PEDIDO")).toMatchObject({ kind: "table", name: "PEDIDO", owner: "CASADINHA", boundaryName: "PEDIDO" });
   });
 
   it("HasColumnName literal e por constante mapeia propriedade → coluna; sem HasColumnName não inventa coluna", async () => {
@@ -68,6 +68,7 @@ public class PedidoMap : IEntityTypeConfiguration<Pedido> {
     expect(await node(cg, "column:PEDIDO.STATUS_PEDIDO")).not.toHaveProperty("columnType");
     expect(await node(cg, "column:PEDIDO.TOTAL")).toBeUndefined();
     expect(await node(cg, "table:PEDIDO")).not.toHaveProperty("owner");
+    expect(await node(cg, "table:PEDIDO")).toMatchObject({ boundaryName: "PEDIDO" });
     const contains = await cg.getNeighbors({ nodeId: "table:PEDIDO", direction: "outgoing", relationFilter: ["contains"] });
     if (!("hops" in contains.payload)) throw new Error("missing hops");
     expect(contains.payload.hops.map(hop => `${hop.provenance} ${hop.to}`).sort())
@@ -113,5 +114,6 @@ public class PedidoRepo {
     const contains = await cg.getNeighbors({ nodeId: "table:PEDIDO", direction: "outgoing", relationFilter: ["contains"] });
     if (!("hops" in contains.payload)) throw new Error("missing hops");
     expect(contains.payload.hops.map(hop => `${hop.provenance} ${hop.to}`)).toEqual(["EXTRACTED column:PEDIDO.STATUS"]);
+    expect(await node(cg, "table:PEDIDO")).toMatchObject({ owner: "DONO", boundaryName: "PEDIDO" });
   });
 });
