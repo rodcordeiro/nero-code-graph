@@ -131,6 +131,8 @@ export type KeywordQueryOptions = QueryOptions & {
   /** Opaque continuation returned by the preceding page of this query. */
   cursor?: string;
   testCodeFilter?: TestCodeFilter;
+  /** Edge kinds of the returned hops (spec 004, story 27); matched nodes are unaffected. Default: every kind. */
+  relationFilter?: EdgeKind[];
 };
 
 export type KeywordQueryPayload = {
@@ -405,6 +407,7 @@ export class CodeGraph {
         question,
         testCodeFilter: options?.testCodeFilter ?? "both",
         attributeFilter: options?.attributeFilter,
+        relationFilter: options?.relationFilter,
         target: doc.target,
         builtAt: doc.builtAt,
         sourceFingerprint: doc.sourceFingerprint,
@@ -453,6 +456,7 @@ export class CodeGraph {
     let totalHops = 0;
     for (const edge of doc.edges) {
       if (keep && !(keep(edge.from) && keep(edge.to))) continue;
+      if (options?.relationFilter && !options.relationFilter.includes(edge.kind)) continue;
       if (ids.has(edge.from) || ids.has(edge.to)) {
         if (totalHops >= offset && hops.length < limit) {
           hops.push({

@@ -505,6 +505,44 @@ function readType(text: string, start: number): { type: string; end: number } | 
 }
 
 /**
+ * Cast `(T)operand` whose `(` is at `open` (masked text): `T` as written (nullable/array suffix kept),
+ * its start, and the offset of the operand. A parenthesised expression (`(x) is`, `F(x)`, `(x) + 1`)
+ * is not a cast: the `(` must not follow a value (unless after `return`/`await`...) and the `)` must be
+ * followed by an identifier or `(`.
+ */
+function castAt(text: string, open: number): { type: string; start: number; operand: number } | null {
+  const before = lastNonSpace(text, open - 1);
+  if (/[\w)\]]/.test(text[before] ?? "") &&
+    !BEFORE_CAST.has(text.slice(Math.max(0, before - 20), before + 1).match(/(\w+)$/)?.[1] ?? "")) return null;
+  let start = open + 1;
+  while (/\s/.test(text[start] ?? "")) start++;
+  const hit = readType(text, start);
+  if (!hit) return null;
+  const cast = /((?:\?|\[[\s,]*\])*)\s*\)\s*(@?[A-Za-z_]\w*|\()/y;
+  cast.lastIndex = hit.end;
+  const tail = cast.exec(text);
+  if (!tail || AFTER_EXPRESSION.has(tail[2])) return null;
+  return { type: hit.type + tail[1].replace(/\s+/g, ""), start, operand: hit.end + tail[0].length - tail[2].length };
+}
+
+/** A primary operand: identifier chain (`this.x.y`), optionally invoked once (`x.F(...)`). */
+const SIMPLE_OPERAND = /^\s*@?[A-Za-z_]\w*(?:\s*\??\.\s*[A-Za-z_]\w*)*\s*(?:\([^()]*\))?\s*$/;
+const AS_CAST = /^\s*(@?[A-Za-z_]\w*(?:\s*\??\.\s*[A-Za-z_]\w*)*\s*(?:\([^()]*\))?)\s+as\s+((?:global::)?[A-Za-z_][\w.]*(?:\s*<[^;{}()]*>)?\??)\s*$/;
+
+/**
+ * Type of a whole expression that is a single cast of a primary operand (masked text): `(T)x`,
+ * `(T)x.F()` or `x as T` give `T`; anything else (`(T)x + y`, `a ?? b as T`, no cast) gives null.
+ */
+function castExpressionType(expression: string): string | null {
+  const open = expression.search(/\S/);
+  if (expression[open] === "(") {
+    const cast = castAt(expression, open);
+    return cast && SIMPLE_OPERAND.test(expression.slice(cast.operand)) ? cast.type : null;
+  }
+  return expression.match(AS_CAST)?.[2].replace(/\s+/g, "") ?? null;
+}
+
+/**
  * A type reference in a type-use position (spec 003, story 2). `chain` marks a dotted expression
  * head (`T.Member`, `nameof(T.Member)`) whose longest resolving prefix is the type; `attribute`
  * marks an attribute name (`[X]` resolves `XAttribute`, then `X`).
@@ -555,15 +593,7 @@ function collectTypeUses(source: Source): TypeUse[] {
   // `default(T)`, `catch (T)` without a variable and `foreach (T item in ...)`.
   after(/\b(?:default|catch|foreach)\s*\(\s*/g);
   for (const m of text.matchAll(/\(\s*/g)) {
-    const before = lastNonSpace(text, m.index - 1);
-    if (/[\w)\]]/.test(text[before] ?? "") &&
-      !BEFORE_CAST.has(text.slice(0, before + 1).match(/(\w+)$/)?.[1] ?? "")) continue;
-    const hit = readType(text, m.index + m[0].length);
-    if (!hit) continue;
-    const cast = /(?:\?|\[[\s,]*\])*\s*\)\s*(@?[A-Za-z_]\w*|\()/y;
-    cast.lastIndex = hit.end;
-    const tail = cast.exec(text);
-    if (tail && !AFTER_EXPRESSION.has(tail[1])) add(m.index + m[0].length);
+    if (castAt(text, m.index)) add(m.index + m[0].length);
   }
   // Declarations: `T name` followed by `;`, `=`, `,`, `)`, `(`, `{` or `<`.
   for (const m of text.matchAll(/(?<![\w.]|::)[A-Za-z_]/g)) {
@@ -1313,6 +1343,9 @@ function emitPropertyAccesses(context: {
     const head = m[1];
     const at = start + m.index;
     if (NOT_ACCESS_PREFIX.test(body.slice(Math.max(0, m.index - 12), m.index))) continue;
+    // The type of a cast `(T)x` is not a value access, even when a property shares its name.
+    const open = lastNonSpace(text, at - 1);
+    if (text[open] === "(" && castAt(text, open)?.start === at) continue;
     const { segments, mode } = parse(m[0], at);
     const write = mode === "write";
     const rest = segments.slice(1);
@@ -1357,7 +1390,11 @@ function emitPropertyAccesses(context: {
     const { segments, mode } = parse(m[1], at);
     if (!segments.length) continue;
     const created = text[close] === "]" ? null : createdTypeBefore(text, close);
-    walk(created && created.start >= start ? stateOf(created.type, source) : { kind: "untyped" }, segments, mode);
+    // `((T)x).B` / `(x as T).B`: the cast type is the receiver type.
+    const paren = text[close] === ")" ? matchingBack(text, close, "(", ")") : -1;
+    const cast = !created && paren >= start ? castExpressionType(text.slice(paren + 1, close)) : null;
+    const type = created && created.start >= start ? created.type : cast;
+    walk(type ? stateOf(type, source) : { kind: "untyped" }, segments, mode);
   }
 }
 
@@ -1800,6 +1837,8 @@ export class DotnetAstExtractor implements Extractor {
           const value = expression.slice(prefix.length).trimEnd();
           const created = value.match(new RegExp(String.raw`^new\s+(${TYPE})\s*[({]`));
           if (created) return created[1];
+          const cast = castExpressionType(value);
+          if (cast) return cast;
           const service = value.match(/(?:^|\.)GetRequiredService\s*<\s*([A-Za-z_][\w.]*)\s*>\s*\(\s*\)$/);
           if (service) return service[1];
           const call = value.match(/^(?:([A-Za-z_][\w.]*)\s*\.)?([A-Za-z_]\w*)\s*\(([^;]*)\)$/);
@@ -1972,11 +2011,13 @@ export class DotnetAstExtractor implements Extractor {
         if (node.columnType) known.columnType ??= node.columnType;
       }
     }
-    for (const edge of ef.edges) {
-      // A declared mapping supersedes the INFERRED `contains` the Dapper SQL may have added for the pair.
-      if (edge.kind === "contains") edgeMap.delete(JSON.stringify({ ...edge, provenance: "INFERRED" }));
-      addEdge(edge);
+    // A declared mapping supersedes the INFERRED `contains` the Dapper SQL may have added for the pair,
+    // whatever its evidence: matched by (from, to, kind), not by the whole edge.
+    const declared = new Set(ef.edges.filter(edge => edge.kind === "contains").map(edge => `${edge.from}|${edge.to}`));
+    for (const [key, edge] of edgeMap) {
+      if (edge.kind === "contains" && edge.provenance === "INFERRED" && declared.has(`${edge.from}|${edge.to}`)) edgeMap.delete(key);
     }
+    for (const edge of ef.edges) addEdge(edge);
     const nodes = [...nodeMap.values()];
     const edges = [...edgeMap.values()];
     const withoutCalls = classifyMethodsWithoutCalls(sources, hierarchy, methodId, edges,

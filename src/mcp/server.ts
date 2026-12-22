@@ -53,7 +53,7 @@ export function createMcpServer(options: McpHostOptions): McpServer {
   server.registerTool(
     "cg_query_graph",
     {
-      description: "Query the code graph by keywords (paginated; default limit 25, maximum 100). Follow payload.page.nextCursor for remaining results. Optional attributeFilter keeps only class/method matches with (or without) given attributes. testCodeFilter: production | test | both (default).",
+      description: "Query the code graph by keywords (paginated; default limit 25, maximum 100). Follow payload.page.nextCursor for remaining results. Optional attributeFilter keeps only class/method matches with (or without) given attributes. testCodeFilter: production | test | both (default). Optional relationFilter keeps only hops of those edge kinds.",
       inputSchema: querySchema,
       annotations: { readOnlyHint: true },
     },

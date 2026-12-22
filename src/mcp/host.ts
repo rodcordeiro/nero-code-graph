@@ -99,10 +99,12 @@ export class CodeGraphMcpHost {
     cursor?: string;
     testCodeFilter?: TestCodeFilter;
     attributeFilter?: AttributeFilter[];
+    relationFilter?: EdgeKind[];
   }) {
     try {
       return jsonResult(
         await this.cg.queryGraph(args.question, {
+          relationFilter: args.relationFilter,
           allowStale: args.allowStale,
           limit: args.limit,
           cursor: args.cursor,
@@ -199,6 +201,7 @@ export const querySchema = {
   cursor: z.string().min(1).max(512).optional(),
   testCodeFilter: testCodeFilterSchema,
   attributeFilter: attributeFilterSchema,
+  relationFilter: relationFilterSchema,
 };
 
 export const nodeSchema = {

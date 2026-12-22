@@ -82,6 +82,22 @@ describe("MCP host cg_* tools", () => {
     expect(JSON.parse(query.content[0].text).payload.matchedNodeIds).toEqual([]);
   });
 
+  it("accepts relationFilter on query, restricts the returned hops to those kinds, and keeps every hop without it", async () => {
+    const schema = z.object(querySchema);
+    expect(schema.safeParse({ question: "x", relationFilter: ["calls", "maps_to"] }).success).toBe(true);
+    expect(schema.safeParse({ question: "x", relationFilter: ["overrides"] }).success).toBe(false);
+    const h = host(true);
+    await h.cg_generate_graph({});
+    const kinds = async (relationFilter?: ("calls" | "method")[]) =>
+      [...new Set(JSON.parse((await h.cg_query_graph({ question: "PlaceOrder", relationFilter })).content[0].text)
+        .payload.hops.map((hop: { kind: string }) => hop.kind))].sort();
+    expect(await kinds()).toEqual(["calls", "method"]);
+    expect(await kinds(["calls"])).toEqual(["calls"]);
+    const filtered = JSON.parse((await h.cg_query_graph({ question: "PlaceOrder", relationFilter: ["calls"] })).content[0].text).payload;
+    expect(filtered.matchedNodeIds).toEqual(["method:src/orders/OrderService.ts#PlaceOrder"]);
+    expect(filtered.page.totalHops).toBe(filtered.hops.length);
+  });
+
   it("accepts direction and relationFilter on shortest path, and forwards them", async () => {
     const schema = z.object(pathSchema);
     expect(schema.safeParse({ sourceId: "a", targetId: "b", direction: "both", relationFilter: ["reads"] }).success).toBe(true);

@@ -121,3 +121,38 @@ describe("C# initializers, compound assignment and lambdas via CodeGraph", () =>
     ]);
   });
 });
+
+const CASTS = `namespace Demo;
+using External.Lib;
+public enum Status { Aberto }
+public class Pedido { public string Obs { get; set; } public int Total { get; set; } }
+public class Outro { public string Obs { get; set; } }
+public class Leitor {
+  public Status Status { get; set; }
+  public void Ler(object o, int codigo) {
+    var a = ((Pedido)o).Obs;
+    var b = (o as Pedido).Total;
+    var y = (Pedido)o;
+    var c = y.Obs;
+    var d = ((ExtDto)o).Obs;
+    var e = (o as ExtDto).Obs;
+    var s = (Status)codigo;
+  }
+}
+`;
+
+describe("C# cast receivers via CodeGraph", () => {
+  it("((T)x).P, (x as T).P and var y = (T)x take the cast type; external casts count externalType; (T)x is not a read of a homonym property", async () => {
+    const cg = await graph({ "Casts.cs": CASTS });
+    expect(await accesses(cg, "method:Casts.cs#Ler")).toEqual([
+      "reads property:Casts.cs#Pedido.Obs EXTRACTED 12",
+      "reads property:Casts.cs#Pedido.Obs EXTRACTED 9",
+      "reads property:Casts.cs#Pedido.Total EXTRACTED 10",
+    ]);
+    expect((await cg.status()).quality?.unresolvedPropertyAccesses).toEqual({
+      untypedReceiver: { count: 0, sampleIds: [] },
+      externalType: { count: 2, sampleIds: ["method:Casts.cs#Ler"] },
+      noLocalCandidate: { count: 0, sampleIds: [] },
+    });
+  });
+});

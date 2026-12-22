@@ -94,6 +94,7 @@ describe("CodeGraph query pagination", () => {
       expect((await cg.queryGraph("Execute", { cursor: invalid })).payload).toEqual({ error: "invalid_query_cursor" });
     }
     expect((await cg.queryGraph("Service", { cursor })).payload).toEqual({ error: "invalid_query_cursor" });
+    expect((await cg.queryGraph("Execute", { cursor, relationFilter: ["calls"] })).payload).toEqual({ error: "invalid_query_cursor" });
     await store.write({ ...doc, builtAt: "2026-11-13T00:01:00.000Z" });
     expect((await cg.queryGraph("Execute", { cursor })).payload).toEqual({ error: "invalid_query_cursor" });
   });

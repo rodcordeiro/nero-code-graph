@@ -94,4 +94,24 @@ public class ClienteMap : BaseMap<Cliente> {
     expect(await node(cg, "table:CLIENTE")).toMatchObject({ owner: "CASADINHA" });
     expect(await mapsTo(cg, "class:Data/BaseMap.cs#BaseMap")).toEqual([]);
   });
+  it("Dapper e EF na mesma tabela/coluna: um único contains tabela → coluna, EXTRACTED (o declarado substitui o inferido)", async () => {
+    const cg = await graph({ ...entities, "Data/PedidoMap.cs": `namespace App.Data;
+using App.Domain;
+using Microsoft.EntityFrameworkCore;
+public class PedidoMap : IEntityTypeConfiguration<Pedido> {
+  public void Configure(EntityTypeBuilder<Pedido> b) {
+    b.ToTable("PEDIDO");
+    b.Property(p => p.Status).HasColumnName("STATUS");
+  }
+}`, "Data/PedidoRepo.cs": `namespace App.Data;
+using Dapper;
+public class PedidoRepo {
+  private readonly IDbConnection _db;
+  public void Listar() { _db.Query("SELECT p.STATUS FROM DONO.PEDIDO p"); }
+}` });
+
+    const contains = await cg.getNeighbors({ nodeId: "table:PEDIDO", direction: "outgoing", relationFilter: ["contains"] });
+    if (!("hops" in contains.payload)) throw new Error("missing hops");
+    expect(contains.payload.hops.map(hop => `${hop.provenance} ${hop.to}`)).toEqual(["EXTRACTED column:PEDIDO.STATUS"]);
+  });
 });
