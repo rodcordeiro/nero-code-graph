@@ -90,3 +90,34 @@ describe("C# property nodes and reads/writes via CodeGraph", () => {
     });
   });
 });
+
+const SLICE3 = `namespace Demo;
+public class Pagamento { public string Bin { get; set; } public int Total { get; set; } public string Obs { get; set; } }
+public class Fluxo {
+  public void Rodar(List<Pagamento> xs, dynamic ys, EntityTypeBuilder<Pagamento> builder) {
+    var p = new Pagamento { Bin = "1", Total = 2 };
+    p.Total += 3;
+    p.Obs ??= "n";
+    var bins = xs.Select(x => x.Bin);
+    var outros = ys.Select(y => y.Obs);
+    builder.Property(e => e.Total);
+  }
+}
+`;
+
+describe("C# initializers, compound assignment and lambdas via CodeGraph", () => {
+  it("initializer members write, compound assignment reads and writes, lambdas inherit the element type of a typed local collection", async () => {
+    const cg = await graph({ "Fluxo.cs": SLICE3 });
+    expect(await accesses(cg, "method:Fluxo.cs#Rodar")).toEqual([
+      "reads property:Fluxo.cs#Pagamento.Bin EXTRACTED 8",
+      "reads property:Fluxo.cs#Pagamento.Obs AMBIGUOUS 9",
+      "reads property:Fluxo.cs#Pagamento.Obs EXTRACTED 7",
+      "reads property:Fluxo.cs#Pagamento.Total EXTRACTED 10",
+      "reads property:Fluxo.cs#Pagamento.Total EXTRACTED 6",
+      "writes property:Fluxo.cs#Pagamento.Bin EXTRACTED 5",
+      "writes property:Fluxo.cs#Pagamento.Obs EXTRACTED 7",
+      "writes property:Fluxo.cs#Pagamento.Total EXTRACTED 5",
+      "writes property:Fluxo.cs#Pagamento.Total EXTRACTED 6",
+    ]);
+  });
+});
