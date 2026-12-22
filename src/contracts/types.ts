@@ -148,6 +148,14 @@ export type GraphStats = {
    * outside the checkout).
    */
   interfaceMethodsWithoutImplementation?: SampledCount;
+  /**
+   * Production methods (no `testCode` mark) that no test method reaches over `calls`/`dispatches`
+   * within `depth` hops (spec 003, stories 20-21). Structural reach, not execution coverage.
+   */
+  productionMethodsWithoutTestPath?: SampledCount & {
+    /** Maximum BFS depth used (hops from a test method). */
+    depth: number;
+  };
 };
 
 export type StorageLocation = {
