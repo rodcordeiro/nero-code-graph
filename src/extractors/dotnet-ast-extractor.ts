@@ -556,6 +556,51 @@ function emitTypeRelations(
   }
 }
 
+/**
+ * Local request handlers indexed by request declaration (spec 002, request → handler): a
+ * non-interface type is a handler of R when some base reference has R as its first generic
+ * argument (whatever the base is named, local or external) and it declares an instance `Handle`.
+ */
+function indexRequestHandlers(sources: Source[], hierarchy: ReturnType<typeof indexHierarchy>): Map<ClassHit, Target[]> {
+  const handlers = new Map<ClassHit, Target[]>();
+  for (const source of sources) for (const cls of source.classes) {
+    if (cls.kind === "interface") continue;
+    const handles = source.methods.filter(m => m.owner === cls && m.name === "Handle" && !m.modifiers.includes("static"));
+    if (!handles.length) continue;
+    const requests = new Set<ClassHit>();
+    for (const reference of cls.bases) {
+      const generic = reference.match(/^[^<]+<(.*)>$/);
+      const first = generic ? splitTopLevel(generic[1])[0] : undefined;
+      const request = first ? hierarchy.lookup({ source, owner: cls }, first) : undefined;
+      if (request && request.owner !== cls) requests.add(request.owner);
+    }
+    for (const request of requests) {
+      handlers.set(request, [...(handlers.get(request) ?? []), ...handles.map(method => ({ source, method }))]);
+    }
+  }
+  return handlers;
+}
+
+/** Absolute [start, end) ranges of the top-level arguments between `open` and `close` parentheses. */
+function argumentRanges(text: string, open: number, close: number): [number, number][] {
+  const ranges: [number, number][] = [];
+  let depth = 0;
+  let start = open + 1;
+  for (let i = open + 1; i < close; i++) {
+    const c = text[i];
+    if ("([{".includes(c)) depth++;
+    else if (")]}".includes(c)) depth--;
+    else if (c === "<" && /\w\s*$/.test(text.slice(start, i)) && /^[\w.\s,<>?[\]]*>/.test(text.slice(i + 1, close))) depth++;
+    else if (c === ">" && depth > 0) depth--;
+    else if (c === "," && depth === 0) {
+      ranges.push([start, i]);
+      start = i + 1;
+    }
+  }
+  ranges.push([start, close]);
+  return ranges.filter(([s, e]) => text.slice(s, e).trim());
+}
+
 /** Qualified name of a supported top-level declaration. */
 function qualifiedName(source: Source, owner: ClassHit): string {
   return source.namespace ? `${source.namespace}.${owner.name}` : owner.name;
@@ -738,6 +783,7 @@ export class DotnetAstExtractor implements Extractor {
     }
     const hierarchy = indexHierarchy(sources);
     emitTypeRelations(sources, hierarchy, classId, methodId, addEdge);
+    const requestHandlers = indexRequestHandlers(sources, hierarchy);
     // Multiple declarations can share a v1 ID (overloads / classes in one file).
     // Never use that lossy ID as proof of a unique declaration.
     const idCounts = new Map<string, number>();
@@ -865,7 +911,7 @@ export class DotnetAstExtractor implements Extractor {
           const prefix = expression.match(/^\s*(?:await\s+)?/)![0];
           const awaited = prefix.includes("await");
           const value = expression.slice(prefix.length).trimEnd();
-          const created = value.match(new RegExp(String.raw`^new\s+(${TYPE})\s*\(`));
+          const created = value.match(new RegExp(String.raw`^new\s+(${TYPE})\s*[({]`));
           if (created) return created[1];
           const service = value.match(/(?:^|\.)GetRequiredService\s*<\s*([A-Za-z_][\w.]*)\s*>\s*\(\s*\)$/);
           if (service) return service[1];
@@ -885,6 +931,33 @@ export class DotnetAstExtractor implements Extractor {
           const returned = hierarchy.lookup({ source: target.source, owner: target.method.owner }, result);
           return returned ? `global::${qualifiedName(returned.source, returned.owner)}` : null;
         };
+        /**
+         * Request → handler (ADR-0002): an argument whose static type resolves to a local request
+         * with local handlers yields `dispatches` caller → `Handle`, whatever the delivery receiver.
+         * `INFERRED` with one handler; `AMBIGUOUS` with several or a collapsed id. Evidence: call line.
+         */
+        const emitRequestDispatches = (open: number, close: number, offset: number) => {
+          if (!requestHandlers.size) return;
+          for (const [start, end] of argumentRanges(text, open, close)) {
+            const value = text.slice(start, end).trim();
+            let type: string | null = null;
+            if (/^(?:this\.)?[A-Za-z_]\w*$/.test(value)) type = bindingType(value, offset, 1);
+            else if (/^new\s/.test(value)) {
+              const created = createdTypeBefore(text, lastNonSpace(text, end - 1));
+              if (created && created.start === start + text.slice(start, end).search(/\S/)) type = created.type;
+            }
+            if (!type) continue;
+            const request = hierarchy.lookup({ source, owner: caller.owner }, type.replace(/\?$/, ""));
+            const handlers = (request ? requestHandlers.get(request.owner) ?? [] : [])
+              .filter(target => target.method !== caller);
+            const ids = new Set(handlers.map(target => methodId(target.source, target.method)));
+            const certain = ids.size === 1 && idCounts.get([...ids][0]) === 1 && idCounts.get(methodId(source, caller)) === 1;
+            for (const to of ids) {
+              addEdge({ from: methodId(source, caller), to, kind: "dispatches", provenance: certain ? "INFERRED" : "AMBIGUOUS",
+                evidence: { file: source.path, line: lineAt(text, offset) } });
+            }
+          }
+        };
         const callRe = /(?:(\b(?:this\.)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*(?:\?\.|\.)\s*)?\b([A-Za-z_]\w*)\s*(?:<[^;{}()]+>)?\s*\(/g;
         for (const call of body.matchAll(callRe)) {
           const name = call[2];
@@ -894,6 +967,11 @@ export class DotnetAstExtractor implements Extractor {
           // Do not treat a local-function declaration or constructor as an invocation.
           const prefix = body.slice(Math.max(0, call.index - 40), call.index);
           if (/\bnew\s*$/.test(prefix)) continue;
+          {
+            const open = offset + call[0].lastIndexOf("(");
+            const close = matching(text, open, "(", ")");
+            if (close > open) emitRequestDispatches(open, close, offset);
+          }
           // `new T(...).M()`: the created object is a typed receiver; other member chains stay unsupported.
           let created: { type: string; start: number } | null = null;
           if (/(?:\.|::)\s*$/.test(prefix)) {
