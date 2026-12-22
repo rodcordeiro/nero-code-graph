@@ -17,6 +17,6 @@ A partir do `dotnet-ast` 0.4.0, a aresta `imports` de um arquivo C# vai só para
 
 - **Mudança de comportamento para consumidores:** quem lia `imports` .NET como "arquivos do mesmo namespace importado" perde esse sinal. O `schemaVersion` continua 1, mas a versão do extrator sobe de 0.3.0 para 0.4.0, então os artefatos antigos aparecem stale até o rebuild. A notícia está no README e nas garantias (`.agents/references/contracts.md`).
 - **`using` sem uso não gera aresta,** nem uso no próprio arquivo ou tipo externo. Aliases, arquivos com mais de um namespace e diretivas condicionais bloqueiam a resolução, como na hierarquia ([ADR-0001](0001-extracao-sintatica-sem-roslyn.md)).
-- **O bloco de qualidade mede a troca:** `namespaceImportsSkipped` (pares que a expansão antiga emitiria) e `unresolvedTypeUses` por motivo (`externalType`, `ambiguous`, `blockedByAlias`). Os critérios de contagem são hipótese até a validação no GrupoSonda.Cupom.
+- **O bloco de qualidade mede a troca:** `namespaceImportsSkipped` (pares que a expansão antiga emitiria) e `unresolvedTypeUses` por motivo (`externalType`, `ambiguous`, `blockedByAlias`, `blockedConservatively`). Os critérios de contagem são hipótese até a validação no GrupoSonda.Cupom.
 - **TypeScript e PHP não mudam:** já resolvem `imports` por arquivo.
 - **Reversível:** voltar a emitir a expansão exige só subir a versão do extrator e regenerar os artefatos.

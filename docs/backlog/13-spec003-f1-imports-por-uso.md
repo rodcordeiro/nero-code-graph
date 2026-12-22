@@ -15,7 +15,7 @@
 
 - Teste: `tests/codegraph/dotnet-type-use-imports.test.ts` (uma fixture; um tipo local por posição da história 2, para cada posição ser verificada isoladamente). A expectativa de imports `INFERRED` em `dotnet-resolution.test.ts` saiu: dependia da expansão por namespace e a cobertura de imports agora está no teste novo.
 - `namespaceImportsSkipped` = total de pares arquivo → arquivo que a expansão antiga emitiria (todos deixaram de ser emitidos), não a diferença para os imports novos.
-- **Desvio aceito:** os bloqueios conservadores além do alias (vários namespaces no arquivo, diretivas condicionais, candidato em arquivo fora do layout suportado) também contam em `blockedByAlias` — a spec só prevê três motivos.
+- **Desvio aceito:** os bloqueios conservadores além do alias (vários namespaces no arquivo, diretivas condicionais, candidato em arquivo fora do layout suportado) contam no motivo extra `blockedConservatively` (code review); `blockedByAlias` fica só para alias — a spec só previa três motivos.
 - **Hipótese:** contadores são por ocorrência e aproximados. A coleta é sintática (ADR-0001): parâmetros de tipo genérico (`T`) e propriedades com inicial maiúscula usadas como receptor (`Prop.Count`) contam como `externalType`; uso que resolve para o próprio arquivo não conta. Palavras-chave (`string`, `object`, `var`) não contam como uso.
 - **Hipótese:** com uso `AMBIGUOUS` e `EXTRACTED` para o mesmo par, vence `EXTRACTED`, com a evidência no primeiro uso certo.
 - Fora do coletor: argumentos genéricos de chamada (`M<T>()`) e restrições `where T : X`.

@@ -51,10 +51,14 @@ responses are now paginated even when `limit` is omitted.
   matched nodes (`cg_query_graph`).
 - `testCodeFilter` (also on `cg_query_graph`): `production` \| `test` \| `both` (default). Nodes
   without the `testCode` mark count as production; a hop passes only if both ends pass.
+- Empty `question` on `cg_query_graph` with `attributeFilter` or `testCodeFilter` `production`/`test`:
+  every `class`/`method` is a candidate and the filters select. Without a filter it matches nothing.
 
 ```text
 // Actions of a controller without [SwaggerOperation]
 cg_query_graph({ question: "OrdersController", attributeFilter: [{ name: "SwaggerOperation", present: false }] })
+// Every method with [Task]
+cg_query_graph({ question: "", attributeFilter: [{ name: "Task" }] })
 // Who calls X outside tests
 cg_get_neighbors({ nodeId: "<method id>", direction: "incoming", relationFilter: ["calls"], testCodeFilter: "production" })
 ```
@@ -138,9 +142,9 @@ Class neighbors without that filter can include these structural membership edge
   unexplained}`: each with `count` and up to 10 `sampleIds`. Only `unexplained` is a dead-code
   candidate, and even that is not proven.
 - `namespaceImportsSkipped` (C# >= 0.4.0): file pairs the old namespace expansion would have linked.
-- `unresolvedTypeUses.{externalType, ambiguous, blockedByAlias}`: type-use occurrences without an
-  `EXTRACTED` import (approximate counts; `blockedByAlias` also covers multiple namespaces per
-  file and conditional directives).
+- `unresolvedTypeUses.{externalType, ambiguous, blockedByAlias, blockedConservatively}`: type-use
+  occurrences without an `EXTRACTED` import (approximate counts; `blockedByAlias` = `using` alias,
+  `blockedConservatively` = multiple namespaces per file, conditional directives).
 - `productionMethodsWithoutTestPath` (`count`, `depth`, up to 10 `sampleIds`): production methods
   no test method reaches over `calls`/`dispatches` within `depth` hops. Structural reach, not
   execution coverage.

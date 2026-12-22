@@ -89,10 +89,10 @@ Hierarquia, `new T().M()` e interface → implementação existem desde a 0.2.0.
 | `methodsWithoutCalls` | extrator | métodos sem `calls` nem `dispatches` de entrada, por motivo (abaixo); cada motivo traz `count` e até 10 `sampleIds` |
 | `interfaceMethodsWithoutImplementation` | extrator (`stats`, mesmo nome); sem ele, derivado das arestas | portas sem implementação: membros de instância de interface sem `dispatches` de saída (`static` fora), inclusive de interfaces sem nenhuma relação local; `count` + até 10 `sampleIds`. O derivado só enxerga interfaces com alguma aresta `implements`/`inherits` e traz até 10 ids ordenados |
 | `namespaceImportsSkipped` | extrator (≥ 0.4.0) | pares arquivo → arquivo que a expansão por namespace da 0.3.0 emitiria; todos deixaram de ser emitidos (não é a diferença para os imports novos) |
-| `unresolvedTypeUses` | extrator (≥ 0.4.0) | ocorrências de uso de tipo sem `imports` `EXTRACTED`, por motivo: `externalType`, `ambiguous` (ainda emite `AMBIGUOUS`), `blockedByAlias` |
+| `unresolvedTypeUses` | extrator (≥ 0.4.0) | ocorrências de uso de tipo sem `imports` `EXTRACTED`, por motivo: `externalType`, `ambiguous` (ainda emite `AMBIGUOUS`), `blockedByAlias`, `blockedConservatively` |
 | `productionMethodsWithoutTestPath` | extrator (≥ 0.4.0) | métodos sem `testCode` que nenhum método de teste alcança por `calls`/`dispatches` (BFS multi-origem, from → to) dentro de `depth` saltos; `count`, `depth` e até 10 `sampleIds` ordenados. Alcance estrutural, não cobertura por execução |
 
-**Contadores de `unresolvedTypeUses`** (_hipótese_): por ocorrência e aproximados, porque a coleta é sintática. Parâmetros de tipo genérico (`T`) e propriedades com inicial maiúscula usadas como receptor (`Prop.Count`) contam como `externalType`. `blockedByAlias` também recebe os outros bloqueios conservadores (vários namespaces no arquivo, diretivas condicionais, candidato fora do layout suportado): desvio aceito, porque a spec só prevê três motivos. Uso que resolve para o próprio arquivo não conta.
+**Contadores de `unresolvedTypeUses`** (_hipótese_): por ocorrência e aproximados, porque a coleta é sintática. Parâmetros de tipo genérico (`T`) e propriedades com inicial maiúscula usadas como receptor (`Prop.Count`) contam como `externalType`. `blockedByAlias` conta só o bloqueio por alias (`using X = ...` ou `using static`); os outros bloqueios conservadores (vários namespaces no arquivo, diretivas condicionais, candidato fora do layout suportado) contam em `blockedConservatively`, um quarto motivo além dos três da spec. Uso que resolve para o próprio arquivo não conta.
 
 **Profundidade de `productionMethodsWithoutTestPath`** (_hipótese_): opção do extrator `testPathMaxDepth`, padrão 10 (`DEFAULT_TEST_PATH_MAX_DEPTH`), não exposta no host nem na CLI. Homônimos no mesmo arquivo colapsam num nó (limite do id v1). Revisar o padrão na validação do GrupoSonda.Cupom.
 
@@ -125,10 +125,11 @@ A 0.4.0 entrega a [spec 003](../../docs/specs/003.dotnet-atributos-e-imports-por
 | Nome resolve para um único tipo local de outro arquivo | `imports` `EXTRACTED` arquivo → arquivo |
 | Nome resolve para mais de um tipo local (homônimo em dois namespaces) | `imports` `AMBIGUOUS` para cada candidato; conta em `unresolvedTypeUses.ambiguous` |
 | Tipo externo, parâmetro de tipo genérico (`T`) | sem aresta; conta em `unresolvedTypeUses.externalType` |
-| Alias, mais de um namespace no arquivo, diretiva condicional, candidato fora do layout suportado | sem aresta; conta em `unresolvedTypeUses.blockedByAlias` |
+| Alias (`using X = ...`, `using static`) | sem aresta; conta em `unresolvedTypeUses.blockedByAlias` |
+| Mais de um namespace no arquivo, diretiva condicional, candidato fora do layout suportado | sem aresta; conta em `unresolvedTypeUses.blockedConservatively` |
 | `using` sem uso de tipo local, uso no próprio arquivo | sem aresta, sem contagem |
 
-- **Conta como uso:** tipo de parâmetro, retorno, propriedade, campo e variável; lista de bases e argumento genérico; `new T`, receptor estático, `typeof`, `nameof`, cast, `is`/`as` e atributo (`[Auditado]` local liga ao arquivo do atributo). A busca de nome é a da hierarquia (namespace, usings, `global::`, aridade genérica). Palavras-chave (`string`, `object`, `var`) não contam.
+- **Conta como uso:** tipo de parâmetro, retorno, propriedade, campo e variável (inclusive `foreach (T x in ...)` e `catch (T)` sem variável); lista de bases e argumento genérico; `new T`, receptor estático, `typeof`, `nameof`, `default(T)`, cast, `is`/`as` e atributo (`[Auditado]` local liga ao arquivo do atributo). A busca de nome é a da hierarquia (namespace, usings, `global::`, aridade genérica). Palavras-chave (`string`, `object`, `var`) não contam.
 - **Fora do coletor:** argumentos genéricos de chamada (`M<T>()`) e restrições `where T : X`.
 - **Uma aresta por par de arquivos,** com evidência na primeira linha de uso. Se o mesmo par tem uso `EXTRACTED` e `AMBIGUOUS`, vence `EXTRACTED`, com evidência no primeiro uso certo (_hipótese_).
 - `imports_from` e os imports de TypeScript e PHP não mudam.
@@ -136,7 +137,7 @@ A 0.4.0 entrega a [spec 003](../../docs/specs/003.dotnet-atributos-e-imports-por
 **Atributos no nó**
 
 - `class` e `method` ganham `attributes?: { name, originalName, arguments: { name?, kind, value? }[] }[]`, ausente quando não há atributo. `name` vem sem namespace, `global::` e sufixo `Attribute` (`HttpGet`); `originalName` é o nome como escrito, sem espaços.
-- `kind` ∈ `string | number | boolean | nameof | typeof | expression`. `nameof`/`typeof` guardam o operando como escrito; `expression` vem sem `value` (o grafo não inventa conteúdo). Strings consideradas: regular e verbatim; interpolada, raw, char e `null` viram `expression` (_hipótese_).
+- `kind` ∈ `string | number | boolean | nameof | typeof | expression`. `nameof`/`typeof` guardam o operando como escrito; `expression` vem sem `value` (o grafo não inventa conteúdo). Strings consideradas: regular (escapes `\uXXXX`, `\xH..HHHH` e `\UXXXXXXXX` decodificados; escape malformado vira `expression`) e verbatim; interpolada, raw, char e `null` viram `expression` (_hipótese_). Número hexadecimal mantém os dígitos `F`/`D` (`0x1F` = 31); o sufixo `f`/`d`/`m` só é removido fora do hexadecimal.
 - Cada nó guarda só os próprios atributos: o método nunca herda os da classe. Para saber o que vale para uma action, leia também o nó da classe.
 - São lidas as listas `[...]` antes da declaração, inclusive várias listas e vários atributos por lista. Listas com alvo diferente de `method:`/`type:` (`[return: ...]`, `[assembly: ...]`) e atributos em parâmetro e propriedade ficam de fora.
 - Id colapsado (sobrecarga, `partial`) recebe a união dos atributos das declarações (_hipótese_): uma action sobrecarregada "tem `[SwaggerOperation]`" se qualquer overload tiver.
@@ -151,11 +152,13 @@ A 0.4.0 entrega a [spec 003](../../docs/specs/003.dotnet-atributos-e-imports-por
 
 - `attributeFilter: { name, present?, argument? }[]`: todas as condições valem juntas; `present: false` pede ausência; `argument` exige o argumento nomeado. O nome é normalizado como no nó. Só `class`/`method` satisfazem o filtro, inclusive a ausência. Em `cg_get_neighbors` vale para o nó vizinho; em `cg_query_graph`, para os nós casados, e os hops seguem os casados filtrados.
 - `testCodeFilter: "production" | "test" | "both"` (padrão `both`). Nó sem marca conta como produção. Um hop só passa quando as duas pontas passam. No `cg_query_graph` restringe também `matchedNodeIds`.
+- **Pergunta vazia + filtro** (`cg_query_graph`): sem token utilizável (vazia ou só tokens de até 2 caracteres) e com `attributeFilter` não vazio ou `testCodeFilter` `production`/`test`, todos os nós `class`/`method` são candidatos e os filtros selecionam (`question: "", attributeFilter: [{ name: "Task" }]` lista todos os métodos com `[Task]`). Sem filtro, a pergunta vazia continua sem resultado.
 - Os dois filtros entram no escopo do cursor de paginação.
 
 **Pontos de entrada configuráveis**
 
 - `methodsWithoutCalls.entrypoint` passa a usar `DEFAULT_ENTRYPOINT_ATTRIBUTES`: os atributos de teste, os HTTP do ASP.NET Core (`HttpGet`, `HttpPost`, `HttpPut`, `HttpPatch`, `HttpDelete`, `HttpHead`, `HttpOptions`, `Route`) e `Task`. A opção do extrator `entrypointAttributes` **soma** nomes aos padrões.
+- `[Route]` está nos padrões porque, com roteamento por atributo, um método com `[Route]` é uma action (_hipótese_).
 - O atributo tem de estar no próprio método: `[Route]`/`[ApiController]` só na classe não marca as actions (_hipótese_). Um `[Task]` de outra biblioteca também conta.
 - **Não exposto no host:** o MCP usa só os padrões; não há env para estender a lista (_hipótese_ de próximo passo: `NCG_DOTNET_ENTRYPOINT_ATTRIBUTES`).
 
