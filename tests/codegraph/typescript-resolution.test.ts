@@ -1,33 +1,14 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { CodeGraph, MemoryGraphStore } from "../../src/codegraph/index.js";
+import type { GraphDocument } from "../../src/contracts/types.js";
 import { TypescriptAstExtractor } from "../../src/extractors/typescript-ast-extractor.js";
 
-const roots: string[] = [];
-afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
-});
-
-/** Exercise the real TypeScript extractor through the public CodeGraph seam. */
-async function graph(files: Record<string, string>) {
-  const root = mkdtempSync(join(tmpdir(), "ncg-ts-resolution-"));
-  roots.push(root);
-  for (const [name, source] of Object.entries(files)) {
-    mkdirSync(dirname(join(root, name)), { recursive: true });
-    writeFileSync(join(root, name), source);
-  }
-  const store = new MemoryGraphStore();
-  const cg = new CodeGraph({ extractor: new TypescriptAstExtractor({ boundRoot: root }), store });
-  await cg.rebuild({ repoKey: "ts-resolution", rootLabel: "fixture" });
-  return { cg, doc: (await store.read())! };
-}
-
-describe("TypeScript overloads via CodeGraph", () => {
-  it("publishes one node per overloaded method and confirms typed calls to it", async () => {
-    const { cg, doc } = await graph({
-      "Service.ts": `export class Service {
+/** Both scenarios share one checkout: building the TypeScript program dominates the cost. */
+const files = {
+  "Service.ts": `export class Service {
   send(): void;
   send(x: number): void;
   send(x?: number): void {}
@@ -37,17 +18,40 @@ export abstract class Port {
   abstract run(x: number): void;
 }
 `,
-      "Caller.ts": `import { Service } from "./Service";
+  "Caller.ts": `import { Service } from "./Service";
 export class Caller {
   go(service: Service) {
     service.send(1);
   }
 }
 `,
-    });
+  "Pair.ts": `export class A { ping(): void {} }
+export class B { ping(): void {} }
+`,
+  "PairCaller.ts": `import { A } from "./Pair";
+export class PairCaller {
+  go(a: A) { a.ping(); }
+}
+`,
+};
+
+describe("TypeScript overloads via CodeGraph", () => {
+  let root: string;
+  let cg: CodeGraph;
+  let doc: GraphDocument;
+  beforeAll(async () => {
+    root = mkdtempSync(join(tmpdir(), "ncg-ts-resolution-"));
+    for (const [name, source] of Object.entries(files)) writeFileSync(join(root, name), source);
+    const store = new MemoryGraphStore();
+    cg = new CodeGraph({ extractor: new TypescriptAstExtractor({ boundRoot: root }), store });
+    await cg.rebuild({ repoKey: "ts-resolution", rootLabel: "fixture" });
+    doc = (await store.read())!;
+  });
+  afterAll(() => rmSync(root, { recursive: true, force: true }));
+
+  it("publishes one node per overloaded method, no duplicate ids, and confirms typed calls to it", async () => {
     const ids = doc.nodes.map((node) => node.id);
     expect(new Set(ids).size).toBe(ids.length);
-
     const send = doc.nodes.filter((node) => node.id === "method:Service.ts#send");
     expect(send).toEqual([expect.objectContaining({ location: { file: "Service.ts", line: 4 } })]);
     expect(doc.edges.filter((edge) => edge.kind === "method" && edge.to === "method:Service.ts#send"))
@@ -63,21 +67,9 @@ export class Caller {
   });
 
   it("keeps homonyms of different classes in one file collapsed and ambiguous", async () => {
-    const { cg, doc } = await graph({
-      "Pair.ts": `export class A { ping(): void {} }
-export class B { ping(): void {} }
-`,
-      "Caller.ts": `import { A } from "./Pair";
-export class Caller {
-  go(a: A) { a.ping(); }
-}
-`,
-    });
-    const ids = doc.nodes.map((node) => node.id);
-    expect(new Set(ids).size).toBe(ids.length);
     expect(doc.edges.filter((edge) => edge.kind === "method" && edge.to === "method:Pair.ts#ping").map((edge) => edge.from).sort())
       .toEqual(["class:Pair.ts#A", "class:Pair.ts#B"]);
-    const calls = await cg.getNeighbors({ nodeId: "method:Caller.ts#go", direction: "outgoing", relationFilter: ["calls"] });
+    const calls = await cg.getNeighbors({ nodeId: "method:PairCaller.ts#go", direction: "outgoing", relationFilter: ["calls"] });
     expect(calls.payload).toEqual({ hops: [expect.objectContaining({ to: "method:Pair.ts#ping", provenance: "AMBIGUOUS" })] });
   });
 });

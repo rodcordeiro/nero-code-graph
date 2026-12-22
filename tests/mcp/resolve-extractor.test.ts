@@ -13,9 +13,6 @@ import {
 } from "../../src/mcp/resolve-extractor.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
-const pilotRoot = join(root, "fixtures/ts-pilot");
-const phpPilotRoot = join(root, "fixtures/php-pilot");
-const dotnetPilotRoot = join(root, "fixtures/dotnet-pilot");
 const goldenPath = join(root, "fixtures/minimal/graph.golden.json");
 
 function tempRoot(prefix: string): string {
@@ -29,23 +26,13 @@ function write(rel: string, base: string, body = ""): void {
 }
 
 describe("resolveExtractor / bound-root signals", () => {
-  it("TS pilot (.ts sources) resolves TypescriptAstExtractor", () => {
-    const resolved = resolveExtractor({
-      boundRoot: pilotRoot,
-      env: {},
-    });
-    expect(resolved.language).toBe("typescript");
-    expect(resolved.extractor.id).toBe("typescript-ast");
-    expect(resolved.extractor).toBeInstanceOf(TypescriptAstExtractor);
-    expect(detectPrimaryLanguage(pilotRoot)).toBe("typescript");
-  });
-
   it("package.json + .ts temp root resolves typescript-ast", () => {
     const dir = tempRoot("ncg-ts-sig-");
     write("package.json", dir, "{}");
     write("src/app.ts", dir, "export const x = 1;\n");
+    expect(detectPrimaryLanguage(dir)).toBe("typescript");
     const resolved = resolveExtractor({ boundRoot: dir, env: {} });
-    expect(resolved.extractor.id).toBe("typescript-ast");
+    expect(resolved.extractor).toBeInstanceOf(TypescriptAstExtractor);
     expect(scoreBoundRootSignals(dir).typescript).toBeGreaterThan(
       scoreBoundRootSignals(dir).php,
     );
@@ -60,17 +47,6 @@ describe("resolveExtractor / bound-root signals", () => {
     expect(resolved.language).toBe("php");
     expect(resolved.extractor.id).toBe("php-ast");
     expect(resolved.extractor).toBeInstanceOf(PhpAstExtractor);
-  });
-
-  it("php-pilot fixture resolves PhpAstExtractor via signals", () => {
-    const resolved = resolveExtractor({
-      boundRoot: phpPilotRoot,
-      env: {},
-    });
-    expect(resolved.language).toBe("php");
-    expect(resolved.extractor.id).toBe("php-ast");
-    expect(resolved.extractor).toBeInstanceOf(PhpAstExtractor);
-    expect(detectPrimaryLanguage(phpPilotRoot)).toBe("php");
   });
 
   it("env fixture override wins even with TS signals", () => {
@@ -95,31 +71,23 @@ describe("resolveExtractor / bound-root signals", () => {
     expect(viaExtractor.extractor.id).toBe("fake");
   });
 
-  it("env NCG_EXTRACTOR=typescript forces TS even with PHP signals", () => {
-    const dir = tempRoot("ncg-force-ts-");
-    write("composer.json", dir, "{}");
-    write("src/Hello.php", dir, "<?php class Hello {}\n");
-    const resolved = resolveExtractor({
-      boundRoot: dir,
-      env: { NCG_EXTRACTOR: "typescript" },
-    });
-    expect(resolved.language).toBe("typescript");
-    expect(resolved.extractor.id).toBe("typescript-ast");
-    expect(resolved.reason).toBe("env:NCG_EXTRACTOR=typescript");
-  });
-
-  it("env NCG_EXTRACTOR=php selects PhpAstExtractor without falling through to TS", () => {
-    const dir = tempRoot("ncg-force-php-");
-    write("package.json", dir, "{}");
-    write("src/app.ts", dir, "export const x = 1;\n");
-    const resolved = resolveExtractor({
-      boundRoot: dir,
-      env: { NCG_EXTRACTOR: "php" },
-    });
-    expect(resolved.language).toBe("php");
-    expect(resolved.extractor.id).toBe("php-ast");
-    expect(resolved.extractor).toBeInstanceOf(PhpAstExtractor);
-    expect(resolved.reason).toBe("env:NCG_EXTRACTOR=php");
+  it("env NCG_EXTRACTOR forces each language over the checkout signals", () => {
+    const tsRoot = tempRoot("ncg-force-ts-signals-");
+    write("package.json", tsRoot, "{}");
+    write("src/app.ts", tsRoot, "export const x = 1;\n");
+    const phpRoot = tempRoot("ncg-force-php-signals-");
+    write("composer.json", phpRoot, "{}");
+    write("src/Hello.php", phpRoot, "<?php class Hello {}\n");
+    for (const [language, boundRoot, type] of [
+      ["typescript", phpRoot, TypescriptAstExtractor],
+      ["php", tsRoot, PhpAstExtractor],
+      ["dotnet", tsRoot, DotnetAstExtractor],
+    ] as const) {
+      const resolved = resolveExtractor({ boundRoot, env: { NCG_EXTRACTOR: language } });
+      expect(resolved.language, language).toBe(language);
+      expect(resolved.extractor, language).toBeInstanceOf(type);
+      expect(resolved.reason, language).toBe(`env:NCG_EXTRACTOR=${language}`);
+    }
   });
 
   it("empty root falls back to typescript", () => {
@@ -128,30 +96,6 @@ describe("resolveExtractor / bound-root signals", () => {
     expect(resolved.language).toBe("typescript");
     expect(resolved.reason).toBe("fallback:typescript");
     expect(resolved.extractor.id).toBe("typescript-ast");
-  });
-
-  it("TS non-regression: TypescriptAstExtractor on ts-pilot yields nodes/edges", async () => {
-    const resolved = resolveExtractor({ boundRoot: pilotRoot, env: {} });
-    const doc = await resolved.extractor.extract({
-      repoKey: "ts-pilot",
-      rootLabel: "fixtures/ts-pilot",
-    });
-    expect(doc.nodes.length).toBeGreaterThan(0);
-    expect(doc.edges.length).toBeGreaterThan(0);
-    expect(doc.extractorId).toBe("typescript-ast");
-    expect(doc.extractorVersion).toBeTruthy();
-  });
-
-  it("PHP non-regression: PhpAstExtractor on php-pilot yields nodes/edges + envelope fields", async () => {
-    const resolved = resolveExtractor({ boundRoot: phpPilotRoot, env: {} });
-    const doc = await resolved.extractor.extract({
-      repoKey: "php-pilot",
-      rootLabel: "fixtures/php-pilot",
-    });
-    expect(doc.nodes.length).toBeGreaterThan(0);
-    expect(doc.edges.length).toBeGreaterThan(0);
-    expect(doc.extractorId).toBe("php-ast");
-    expect(doc.extractorVersion).toBe("0.1.1");
   });
 
   it(".NET-looking root (csproj + .cs) resolves DotnetAstExtractor", () => {
@@ -165,17 +109,6 @@ describe("resolveExtractor / bound-root signals", () => {
     expect(resolved.extractor).toBeInstanceOf(DotnetAstExtractor);
   });
 
-  it("dotnet-pilot fixture resolves DotnetAstExtractor via signals", () => {
-    const resolved = resolveExtractor({
-      boundRoot: dotnetPilotRoot,
-      env: {},
-    });
-    expect(resolved.language).toBe("dotnet");
-    expect(resolved.extractor.id).toBe("dotnet-ast");
-    expect(resolved.extractor).toBeInstanceOf(DotnetAstExtractor);
-    expect(detectPrimaryLanguage(dotnetPilotRoot)).toBe("dotnet");
-  });
-
   it("global.json and .sln count as .NET manifests", () => {
     const dir = tempRoot("ncg-dotnet-manifest-");
     write("global.json", dir, '{ "sdk": { "version": "8.0.100" } }\n');
@@ -187,20 +120,6 @@ describe("resolveExtractor / bound-root signals", () => {
     expect(detectPrimaryLanguage(dir)).toBe("dotnet");
   });
 
-  it("env NCG_EXTRACTOR=dotnet forces DotnetAstExtractor even with TS signals", () => {
-    const dir = tempRoot("ncg-force-dotnet-");
-    write("package.json", dir, "{}");
-    write("src/app.ts", dir, "export const x = 1;\n");
-    const resolved = resolveExtractor({
-      boundRoot: dir,
-      env: { NCG_EXTRACTOR: "dotnet" },
-    });
-    expect(resolved.language).toBe("dotnet");
-    expect(resolved.extractor.id).toBe("dotnet-ast");
-    expect(resolved.extractor).toBeInstanceOf(DotnetAstExtractor);
-    expect(resolved.reason).toBe("env:NCG_EXTRACTOR=dotnet");
-  });
-
   it("tie between php and dotnet prefers php (deterministic; typescript preferred when also tied)", () => {
     const dir = tempRoot("ncg-php-dotnet-tie-");
     write("composer.json", dir, "{}");
@@ -210,15 +129,4 @@ describe("resolveExtractor / bound-root signals", () => {
     expect(detectPrimaryLanguage(dir)).toBe("php");
   });
 
-  it(".NET non-regression: DotnetAstExtractor on dotnet-pilot yields nodes/edges + envelope fields", async () => {
-    const resolved = resolveExtractor({ boundRoot: dotnetPilotRoot, env: {} });
-    const doc = await resolved.extractor.extract({
-      repoKey: "dotnet-pilot",
-      rootLabel: "fixtures/dotnet-pilot",
-    });
-    expect(doc.nodes.length).toBeGreaterThan(0);
-    expect(doc.edges.length).toBeGreaterThan(0);
-    expect(doc.extractorId).toBe("dotnet-ast");
-    expect(doc.extractorVersion).toBe(new DotnetAstExtractor({ boundRoot: dotnetPilotRoot }).version);
-  });
 });

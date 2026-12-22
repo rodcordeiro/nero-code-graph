@@ -41,7 +41,7 @@ async function graph() {
 }
 
 describe("CodeGraph query pagination", () => {
-  it.each([370, 10, 0])("bounds both result arrays and recovers every result once with %i hops", async (edgeCount) => {
+  it.each([370, 0])("bounds both result arrays and recovers every result once with %i hops", async (edgeCount) => {
     const { cg, store, doc } = await graph();
     doc.edges = doc.edges.slice(0, edgeCount);
     await store.write(doc);

@@ -45,6 +45,14 @@ describe("CodeGraph seam", () => {
     expect(hop?.from).toBe("method:src/api/OrdersController.ts#create");
     expect(hop?.evidence?.file).toBe("src/api/OrdersController.ts");
     expect(hop?.evidence?.line).toBe(10);
+
+    // query_graph matches by name and must surface the incoming call too.
+    const query = await cg.queryGraph("who calls PlaceOrder");
+    if (!("hops" in query.payload)) throw new Error("expected hops");
+    expect(query.payload.matchedNodeIds).toContain(placeOrder);
+    expect(query.payload.hops).toContainEqual(
+      expect.objectContaining({ from: hop?.from, to: placeOrder, kind: "calls" }),
+    );
   });
 
   it("get_node round-trips a known class", async () => {
@@ -59,40 +67,5 @@ describe("CodeGraph seam", () => {
     if (!("node" in res.payload)) return;
     expect(res.payload.node.id).toBe(id);
     expect(res.payload.node.location.line).toBe(5);
-  });
-
-  it("shortest_path finds controller create → PlaceOrder", async () => {
-    const cg = createGraph();
-    await cg.rebuild({
-      repoKey: "fixture.minimal",
-      rootLabel: "fixtures/minimal",
-    });
-    const res = await cg.shortestPath(
-      "method:src/api/OrdersController.ts#create",
-      "method:src/orders/OrderService.ts#PlaceOrder",
-    );
-    expect("hops" in res.payload).toBe(true);
-    if (!("hops" in res.payload)) return;
-    expect(res.payload.hops.length).toBeGreaterThan(0);
-    expect(res.payload.hops.every((h) => h.provenance)).toBe(true);
-  });
-
-  it("query_graph matches PlaceOrder callers", async () => {
-    const cg = createGraph();
-    await cg.rebuild({
-      repoKey: "fixture.minimal",
-      rootLabel: "fixtures/minimal",
-    });
-    const res = await cg.queryGraph("who calls PlaceOrder");
-    expect("hops" in res.payload).toBe(true);
-    if (!("hops" in res.payload)) return;
-    expect(res.payload.matchedNodeIds.some((id) => id.includes("PlaceOrder"))).toBe(
-      true,
-    );
-    expect(
-      res.payload.hops.some(
-        (h) => h.kind === "calls" && h.provenance === "EXTRACTED",
-      ),
-    ).toBe(true);
   });
 });

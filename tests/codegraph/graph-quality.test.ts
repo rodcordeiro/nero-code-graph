@@ -73,11 +73,9 @@ describe("CodeGraph quality block", () => {
     const { cg } = await built(stubExtractor([], edges, { nodeCount: 0, edgeCount: 0 }));
 
     expect((await cg.status()).quality).toMatchObject({ callEdges: 3, ambiguousCalls: 1, ambiguousCallPercent: 33.3 });
-  });
-
-  it("reports 0% ambiguity when the graph has no calls", async () => {
-    const { cg } = await built(stubExtractor([], [], undefined));
-    expect((await cg.status()).quality).toMatchObject({ callEdges: 0, ambiguousCalls: 0, ambiguousCallPercent: 0 });
+    // No calls at all: 0%, never NaN.
+    const empty = await built(stubExtractor([], [], undefined));
+    expect((await empty.cg.status()).quality).toMatchObject({ callEdges: 0, ambiguousCalls: 0, ambiguousCallPercent: 0 });
   });
 
   it("counts interface methods without outgoing dispatches, recognising interfaces by implements/inherits edges", async () => {
