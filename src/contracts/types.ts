@@ -70,6 +70,13 @@ export type UnresolvedCallReason =
   | "noLocalCandidate"
   | "discardedIncompatible";
 
+/**
+ * Why a .NET type use produced no `imports` edge (spec 003). Uses resolving to the own file emit
+ * nothing and are not counted. `blockedByAlias` also covers the other conservative blockers of the
+ * using file (several namespaces, conditional directives).
+ */
+export type UnresolvedTypeUseReason = "externalType" | "ambiguous" | "blockedByAlias";
+
 /** Why a method has no incoming `calls`/`dispatches` (spec 002). */
 export type MethodWithoutCallsReason =
   | "entrypoint"
@@ -97,6 +104,10 @@ export type GraphStats = {
   /** Base-list references that do not resolve to a single local type. */
   unresolvedBases?: number;
   unresolvedCalls?: Record<UnresolvedCallReason, number>;
+  /** File pairs the former namespace expansion would have linked with `imports` `INFERRED` (spec 003). */
+  namespaceImportsSkipped?: number;
+  /** Type-use occurrences with no `EXTRACTED` import, by reason (`ambiguous` uses still emit `AMBIGUOUS`). */
+  unresolvedTypeUses?: Record<UnresolvedTypeUseReason, number>;
   /** `dispatches` links emitted (interface → impl, request → handler, method group). */
   dispatchLinks?: number;
   methodsWithoutCalls?: Record<MethodWithoutCallsReason, SampledCount>;
