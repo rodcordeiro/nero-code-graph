@@ -24,6 +24,7 @@ import {
 } from "./dotnet/csharp-text.js";
 import { extractDapperSql, type ProjectedProperties } from "./dotnet/dapper-sql.js";
 import { extractEfCoreMappings } from "./dotnet/ef-core.js";
+import { extractMessaging, type MessagingMethod } from "./dotnet/messaging.js";
 import {
   emitPropertyAccesses, newPropertyAccessTally, propertyAccessStats, type MemberLookup, type PropertyAccessIndex,
 } from "./dotnet/property-access.js";
@@ -49,6 +50,11 @@ export type DotnetAstExtractorOptions = {
    * `Execute*` families and `CommandDefinition`. The argument named `sql`/`commandText`, else the first.
    */
   dapperCommandMethods?: string[];
+  /**
+   * Publish/consume methods recognized besides `DEFAULT_MESSAGING_METHODS` (spec 005): calls produce a
+   * `channel` and an INFERRED `publishes`/`consumes` edge when the queue-name argument resolves.
+   */
+  messagingMethods?: MessagingMethod[];
 };
 
 /** Default maximum depth of the test-reach BFS (hypothesis: no configured depth existed before). */
@@ -1591,11 +1597,16 @@ export class DotnetAstExtractor implements Extractor {
     }
     for (const { edge } of requestDispatches.values()) addEdge(edge);
     // Spec 004, slice 5: Dapper SQL → table/column nodes and INFERRED reads/writes.
-    const dapper = extractDapperSql(sources.map(source => ({ ...source,
-      methods: source.methods.map(method => ({ ...method, id: methodId(source, method) })) })), this.options.dapperCommandMethods,
+    const withMethodIds = sources.map(source => ({ ...source,
+      methods: source.methods.map(method => ({ ...method, id: methodId(source, method) })) }));
+    const dapper = extractDapperSql(withMethodIds, this.options.dapperCommandMethods,
       projectedPropertiesOf(sources, hierarchy, properties));
     for (const node of dapper.nodes) if (!nodeMap.has(node.id)) nodeMap.set(node.id, node);
     for (const edge of dapper.edges) addEdge(edge);
+    // Spec 005, slice 2: publish/consume calls → channel nodes and INFERRED publishes/consumes.
+    const messaging = extractMessaging(withMethodIds, this.options.messagingMethods);
+    for (const node of messaging.nodes) if (!nodeMap.has(node.id)) nodeMap.set(node.id, node);
+    for (const edge of messaging.edges) addEdge(edge);
     // Spec 004, slice 4: EF Core configurations → EXTRACTED maps_to (entity → table, property → column).
     const ef = extractEfCoreMappings(sources, {
       lookup: (source, cls, reference) => {
@@ -1635,6 +1646,6 @@ export class DotnetAstExtractor implements Extractor {
         dispatchLinks: edges.filter(edge => edge.kind === "dispatches").length, ...withoutCalls,
         productionMethodsWithoutTestPath: productionMethodsWithoutTestPath(nodes, edges,
           this.options.testPathMaxDepth ?? DEFAULT_TEST_PATH_MAX_DEPTH),
-        unparsedSql: dapper.unparsedSql } };
+        unparsedSql: dapper.unparsedSql, unresolvedChannels: messaging.unresolvedChannels } };
   }
 }

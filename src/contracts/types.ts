@@ -172,6 +172,13 @@ export type UnparsedSqlReason = "dynamic" | "unsupportedStatement" | "parseError
  */
 export type UnresolvedPropertyAccessReason = "untypedReceiver" | "externalType" | "noLocalCandidate";
 
+/**
+ * Why a publish/consume call produced no `channel` (spec 005): name read from run-time configuration
+ * (`IConfiguration`, appsettings, options), from a parameter of the calling method, or from any other
+ * expression the extractor does not resolve to a literal.
+ */
+export type UnresolvedChannelReason = "configuration" | "parameter" | "expression";
+
 /** Why a method has no incoming `calls`/`dispatches` (spec 002). */
 export type MethodWithoutCallsReason =
   | "entrypoint"
@@ -224,6 +231,8 @@ export type GraphStats = {
   };
   /** Dapper SQL command arguments with no `reads`/`writes` edge, by reason; sample ids are calling methods. */
   unparsedSql?: Record<UnparsedSqlReason, SampledCount>;
+  /** Publish/consume calls with no `channel`, by reason; sample ids are calling methods (spec 005). */
+  unresolvedChannels?: Record<UnresolvedChannelReason, SampledCount>;
 };
 
 export type StorageLocation = {
