@@ -105,4 +105,25 @@ describe("C# type hierarchy and interface dispatch via CodeGraph", () => {
       expect.objectContaining({ to: "method:SqlRepository.cs#Salvar", kind: "dispatches", provenance: "INFERRED" }),
     ] });
   });
+  it("counts base references that do not resolve to a local type in unresolvedBases, visible in status", async () => {
+    const cg = await graph({
+      "IPort.cs": "namespace Demo; public interface IPort { void Run(); }",
+      "Local.cs": "namespace Demo; public class Local { }",
+      "Adapter.cs": `namespace Demo;
+using System;
+public class Adapter : Local, IPort, IDisposable, External.Base<int> where T : IComparable {
+  public void Run() {}
+}`,
+    });
+    // IDisposable and External.Base<int> are outside the checkout; the where clause is not a base.
+    expect((await cg.status()).quality?.unresolvedBases).toBe(2);
+  });
+
+  it("reports zero unresolvedBases when every base resolves locally", async () => {
+    const cg = await graph({
+      "IPort.cs": "namespace Demo; public interface IPort { void Run(); }",
+      "Adapter.cs": "namespace Demo; public class Adapter : IPort { public void Run() {} }",
+    });
+    expect((await cg.status()).quality?.unresolvedBases).toBe(0);
+  });
 });

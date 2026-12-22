@@ -133,5 +133,12 @@ describe("MCP host cg_* tools", () => {
     const statusBody = JSON.parse(status.content[0].text);
     expect(statusBody.extractorId).toBe("dotnet-ast");
     expect(statusBody.extractorVersion).toBe("0.2.0");
+    expect(statusBody.quality).toMatchObject({
+      unresolvedBases: expect.any(Number),
+      callEdges: expect.any(Number),
+      ambiguousCalls: expect.any(Number),
+      ambiguousCallPercent: expect.any(Number),
+      interfaceMethodsWithoutDispatches: expect.any(Number),
+    });
   });
 });

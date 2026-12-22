@@ -6,9 +6,9 @@
 
 **Status:** ready-for-agent
 
-- [ ] `GraphDocument.stats` ganha **todos** os campos opcionais da spec de uma vez (`unresolvedBases`, `unresolvedCalls` por motivo, `dispatchLinks`, `methodsWithoutCalls` por motivo com contagem + até 10 ids), para os tickets 08, 10 e 11 só os preencherem.
-- [ ] `rebuild` mantém os campos recebidos do extrator.
-- [ ] `status()` traz `quality` quando há documento: percentual de `calls` `AMBIGUOUS`, métodos de interface sem `dispatches` de saída (derivados das arestas) e os campos de `stats` repassados. Envelope e campos atuais não mudam.
-- [ ] `dotnet-ast` preenche `unresolvedBases` (referências da lista de bases que não resolvem para tipo local).
-- [ ] Testes no seam `CodeGraph` (o `stats` sobrevive ao rebuild e aparece no status; a base externa entra em `unresolvedBases`) e no host (`cg_graph_status` expõe o bloco).
-- [ ] Não subir a versão do extrator (fica para o ticket 12). `npm test` e typecheck verdes.
+- [x] `GraphDocument.stats` ganha **todos** os campos opcionais da spec de uma vez (`unresolvedBases`, `unresolvedCalls` por motivo, `dispatchLinks`, `methodsWithoutCalls` por motivo com contagem + até 10 ids), para os tickets 08, 10 e 11 só os preencherem.
+- [x] `rebuild` mantém os campos recebidos do extrator.
+- [x] `status()` traz `quality` quando há documento: percentual de `calls` `AMBIGUOUS`, métodos de interface sem `dispatches` de saída (derivados das arestas) e os campos de `stats` repassados. Envelope e campos atuais não mudam.
+- [x] `dotnet-ast` preenche `unresolvedBases` (referências da lista de bases que não resolvem para tipo local).
+- [x] Testes no seam `CodeGraph` (o `stats` sobrevive ao rebuild e aparece no status; a base externa entra em `unresolvedBases`) e no host (`cg_graph_status` expõe o bloco).
+- [x] Não subir a versão do extrator (fica para o ticket 12). `npm test` e typecheck verdes.
