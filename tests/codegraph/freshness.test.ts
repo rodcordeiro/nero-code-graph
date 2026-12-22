@@ -18,11 +18,14 @@ describe("freshness (stale + strict + V5)", () => {
   it.each([
     { id: "replacement", version: "0.0.0" },
     { id: "fake", version: "0.0.1" },
-  ])("marks extractor changes stale and requires rebuild for $id@$version", async ({ id, version }) => {
+    // Spec 003: a document of the previous dotnet-ast release (namespace imports) is stale.
+    { id: "dotnet-ast", version: "0.4.0", previousVersion: "0.3.0" },
+  ])("marks extractor changes stale and requires rebuild for $id@$version", async ({ id, version, previousVersion }) => {
     const store = new MemoryGraphStore();
     const indexed = await new CodeGraph({
       extractor: new FixtureExtractor(goldenPath), store,
     }).rebuild({ repoKey: "migration", rootLabel: "fixture" });
+    if (previousVersion) await store.write({ ...indexed, extractorId: id, extractorVersion: previousVersion });
     const cg = new CodeGraph({
       store,
       strictFreshness: true,
@@ -132,6 +135,7 @@ public class LegacyOrders {
     const after = await cg.status();
     expect(after.stale).toBe(false);
     expect(after.sourceFingerprint).not.toBe(before.sourceFingerprint);
+    expect(after.extractorVersion).toBe("0.4.0");
     expect(await callers()).toEqual(["method:src/Api/LegacyOrders.cs#place", "method:src/Api/OrdersController.cs#create"]);
   });
 });

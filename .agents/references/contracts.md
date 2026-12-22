@@ -22,7 +22,7 @@ Toda resposta vem como `QueryResponse<T> = { envelope, payload }`. Obrigatórios
 | Proveniência | Garantia |
 | --- | --- |
 | `EXTRACTED` | Alvo provado estaticamente e com ids únicos no chamador e no alvo. Coincidência de nome **nunca** basta. |
-| `INFERRED` | Relação provável por estrutura, por exemplo imports por expansão de namespace. |
+| `INFERRED` | Relação provável por estrutura, por exemplo `dispatches` interface → implementação. Desde o `dotnet-ast` 0.4.0, nenhum `imports` .NET é `INFERRED` ([ADR-0005](../../docs/ADRs/0005-imports-dotnet-por-uso-de-tipo.md)). |
 | `AMBIGUOUS` | Candidato plausível: receptor sem tipo, sobrecarga, id colapsado ou hierarquia incompleta. |
 
 - Na dúvida, o extrator emite `AMBIGUOUS` ou nenhuma aresta. Quem filtra só `EXTRACTED` recebe estrutura confirmada.
@@ -88,6 +88,13 @@ Hierarquia, `new T().M()` e interface → implementação existem desde a 0.2.0.
 | `dispatchLinks` | extrator | arestas `dispatches` emitidas (interface → implementação + request → handler + method group) |
 | `methodsWithoutCalls` | extrator | métodos sem `calls` nem `dispatches` de entrada, por motivo (abaixo); cada motivo traz `count` e até 10 `sampleIds` |
 | `interfaceMethodsWithoutImplementation` | extrator (`stats`, mesmo nome); sem ele, derivado das arestas | portas sem implementação: membros de instância de interface sem `dispatches` de saída (`static` fora), inclusive de interfaces sem nenhuma relação local; `count` + até 10 `sampleIds`. O derivado só enxerga interfaces com alguma aresta `implements`/`inherits` e traz até 10 ids ordenados |
+| `namespaceImportsSkipped` | extrator (≥ 0.4.0) | pares arquivo → arquivo que a expansão por namespace da 0.3.0 emitiria; todos deixaram de ser emitidos (não é a diferença para os imports novos) |
+| `unresolvedTypeUses` | extrator (≥ 0.4.0) | ocorrências de uso de tipo sem `imports` `EXTRACTED`, por motivo: `externalType`, `ambiguous` (ainda emite `AMBIGUOUS`), `blockedByAlias` |
+| `productionMethodsWithoutTestPath` | extrator (≥ 0.4.0) | métodos sem `testCode` que nenhum método de teste alcança por `calls`/`dispatches` (BFS multi-origem, from → to) dentro de `depth` saltos; `count`, `depth` e até 10 `sampleIds` ordenados. Alcance estrutural, não cobertura por execução |
+
+**Contadores de `unresolvedTypeUses`** (_hipótese_): por ocorrência e aproximados, porque a coleta é sintática. Parâmetros de tipo genérico (`T`) e propriedades com inicial maiúscula usadas como receptor (`Prop.Count`) contam como `externalType`. `blockedByAlias` também recebe os outros bloqueios conservadores (vários namespaces no arquivo, diretivas condicionais, candidato fora do layout suportado): desvio aceito, porque a spec só prevê três motivos. Uso que resolve para o próprio arquivo não conta.
+
+**Profundidade de `productionMethodsWithoutTestPath`** (_hipótese_): opção do extrator `testPathMaxDepth`, padrão 10 (`DEFAULT_TEST_PATH_MAX_DEPTH`), não exposta no host nem na CLI. Homônimos no mesmo arquivo colapsam num nó (limite do id v1). Revisar o padrão na validação do GrupoSonda.Cupom.
 
 **Motivos de `unresolvedCalls`** (_hipótese_: critérios fixados na implementação, sem definição na spec):
 
@@ -102,10 +109,55 @@ Chamadas a APIs externas (`Console.WriteLine`, `Task.FromResult`, `ILogger.Log*`
 
 **Motivos de `methodsWithoutCalls`** (_hipótese_: prioridade e critérios fixados na implementação). Um método recebe o primeiro motivo que se aplica, nesta ordem; um id colapsado é classificado uma vez, pelo motivo mais forte:
 
-1. `entrypoint`: `Main`; atributo de teste conhecido (`Fact`, `Theory`, `Test`, `TestCase`, `TestMethod`, `DataTestMethod`, com ou sem namespace e sufixo `Attribute`); `override` cujo membro não está na cadeia de bases local (base externa, como `BackgroundService.ExecuteAsync`, ou membro de `object`, como `ToString`).
+1. `entrypoint`: `Main`; atributo de ponto de entrada no método — teste (`Fact`, `Theory`, `Test`, `TestCase`, `TestMethod`, `DataTestMethod`) e, desde a 0.4.0, HTTP do ASP.NET Core e `Task` (lista configurável, ver acima), com ou sem namespace e sufixo `Attribute`; `override` cujo membro não está na cadeia de bases local (base externa, como `BackgroundService.ExecuteAsync`, ou membro de `object`, como `ToString`).
 2. `interfaceMemberWithoutCallers`: membro declarado numa interface.
 3. `implementationWithoutInbound`: implementação explícita; `override` de membro de base local; método `public` de instância de tipo com alguma base que não resolve (uma interface externa, como `IDisposable`, pode exigi-lo).
 4. `unexplained`: o resto, candidato a código morto (não provado). Método abstrato sem chamador fica aqui.
+
+### Imports por uso, atributos e código de teste (.NET, `dotnet-ast` ≥ 0.4.0)
+
+A 0.4.0 entrega a [spec 003](../../docs/specs/003.dotnet-atributos-e-imports-por-uso.md). **Mudança de comportamento:** `imports` .NET deixou de significar "o namespace importado contém o arquivo" e passou a significar "o arquivo usa um tipo declarado no outro arquivo" ([ADR-0005](../../docs/ADRs/0005-imports-dotnet-por-uso-de-tipo.md)). Artefatos 0.3.0 aparecem stale até o rebuild. Os ids de nó não mudam. Atributos e marca de teste são campos opcionais do nó: o documento continua `schemaVersion` 1.
+
+**Imports por uso de tipo**
+
+| Situação | Resultado |
+| --- | --- |
+| Nome resolve para um único tipo local de outro arquivo | `imports` `EXTRACTED` arquivo → arquivo |
+| Nome resolve para mais de um tipo local (homônimo em dois namespaces) | `imports` `AMBIGUOUS` para cada candidato; conta em `unresolvedTypeUses.ambiguous` |
+| Tipo externo, parâmetro de tipo genérico (`T`) | sem aresta; conta em `unresolvedTypeUses.externalType` |
+| Alias, mais de um namespace no arquivo, diretiva condicional, candidato fora do layout suportado | sem aresta; conta em `unresolvedTypeUses.blockedByAlias` |
+| `using` sem uso de tipo local, uso no próprio arquivo | sem aresta, sem contagem |
+
+- **Conta como uso:** tipo de parâmetro, retorno, propriedade, campo e variável; lista de bases e argumento genérico; `new T`, receptor estático, `typeof`, `nameof`, cast, `is`/`as` e atributo (`[Auditado]` local liga ao arquivo do atributo). A busca de nome é a da hierarquia (namespace, usings, `global::`, aridade genérica). Palavras-chave (`string`, `object`, `var`) não contam.
+- **Fora do coletor:** argumentos genéricos de chamada (`M<T>()`) e restrições `where T : X`.
+- **Uma aresta por par de arquivos,** com evidência na primeira linha de uso. Se o mesmo par tem uso `EXTRACTED` e `AMBIGUOUS`, vence `EXTRACTED`, com evidência no primeiro uso certo (_hipótese_).
+- `imports_from` e os imports de TypeScript e PHP não mudam.
+
+**Atributos no nó**
+
+- `class` e `method` ganham `attributes?: { name, originalName, arguments: { name?, kind, value? }[] }[]`, ausente quando não há atributo. `name` vem sem namespace, `global::` e sufixo `Attribute` (`HttpGet`); `originalName` é o nome como escrito, sem espaços.
+- `kind` ∈ `string | number | boolean | nameof | typeof | expression`. `nameof`/`typeof` guardam o operando como escrito; `expression` vem sem `value` (o grafo não inventa conteúdo). Strings consideradas: regular e verbatim; interpolada, raw, char e `null` viram `expression` (_hipótese_).
+- Cada nó guarda só os próprios atributos: o método nunca herda os da classe. Para saber o que vale para uma action, leia também o nó da classe.
+- São lidas as listas `[...]` antes da declaração, inclusive várias listas e vários atributos por lista. Listas com alvo diferente de `method:`/`type:` (`[return: ...]`, `[assembly: ...]`) e atributos em parâmetro e propriedade ficam de fora.
+- Id colapsado (sobrecarga, `partial`) recebe a união dos atributos das declarações (_hipótese_): uma action sobrecarregada "tem `[SwaggerOperation]`" se qualquer overload tiver.
+
+**Código de teste**
+
+- `testCode: true` em `class` e `method` (ausente = produção ou não medido; `file` não recebe a marca). Um `.cs` é teste quando o `.csproj` mais próximo acima dele referencia xUnit, NUnit ou MSTest por `PackageReference` (id `xunit*`, `nunit*`, `mstest*`, sem avaliar MSBuild, `Directory.Build.props` ou imports), ou quando algum método do arquivo tem atributo de teste conhecido. Nesse caso, a marca vale para o arquivo inteiro (_hipótese_).
+- Vários `.csproj` no mesmo diretório: basta um referenciar framework de teste (_hipótese_).
+- O fingerprint inclui os `.csproj` (caminho + mtime): mudar uma `PackageReference` marca o artefato como stale.
+
+**Filtros em `cg_query_graph` e `cg_get_neighbors`** (sem filtro, o comportamento é o anterior)
+
+- `attributeFilter: { name, present?, argument? }[]`: todas as condições valem juntas; `present: false` pede ausência; `argument` exige o argumento nomeado. O nome é normalizado como no nó. Só `class`/`method` satisfazem o filtro, inclusive a ausência. Em `cg_get_neighbors` vale para o nó vizinho; em `cg_query_graph`, para os nós casados, e os hops seguem os casados filtrados.
+- `testCodeFilter: "production" | "test" | "both"` (padrão `both`). Nó sem marca conta como produção. Um hop só passa quando as duas pontas passam. No `cg_query_graph` restringe também `matchedNodeIds`.
+- Os dois filtros entram no escopo do cursor de paginação.
+
+**Pontos de entrada configuráveis**
+
+- `methodsWithoutCalls.entrypoint` passa a usar `DEFAULT_ENTRYPOINT_ATTRIBUTES`: os atributos de teste, os HTTP do ASP.NET Core (`HttpGet`, `HttpPost`, `HttpPut`, `HttpPatch`, `HttpDelete`, `HttpHead`, `HttpOptions`, `Route`) e `Task`. A opção do extrator `entrypointAttributes` **soma** nomes aos padrões.
+- O atributo tem de estar no próprio método: `[Route]`/`[ApiController]` só na classe não marca as actions (_hipótese_). Um `[Task]` de outra biblioteca também conta.
+- **Não exposto no host:** o MCP usa só os padrões; não há env para estender a lista (_hipótese_ de próximo passo: `NCG_DOTNET_ENTRYPOINT_ATTRIBUTES`).
 
 ### Sobrecarga TypeScript (`typescript-ast` ≥ 0.2.0)
 
@@ -126,9 +178,9 @@ Assinaturas + implementação de um método são **um** nó `method` (e uma ares
 | `cg_generate_graph` | Extrai e grava o GraphDocument (`enableMutations`) |
 | `cg_graph_status` | Metadados, freshness, backends e bloco `quality` |
 | `cg_list_graphs` | Inventário |
-| `cg_query_graph` | Subgrafo por pergunta, paginado |
+| `cg_query_graph` | Subgrafo por pergunta, paginado; filtros de atributo e código de teste |
 | `cg_get_node` | Detalhe do símbolo |
-| `cg_get_neighbors` | 1 hop + filtros de relação e proveniência |
+| `cg_get_neighbors` | 1 hop + filtros de relação, proveniência, atributo e código de teste |
 | `cg_shortest_path` | Caminho A→B (BFS dirigido) |
 
 Hints: consultas com `readOnlyHint`; generate é escrita (opt-in).
