@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, extname, join, relative, resolve } from "node:path";
+import { normalizeAttributeName } from "../contracts/attribute-name.js";
 import { makeNodeId } from "../contracts/node-id.js";
 import {
   GRAPH_SCHEMA_VERSION,
@@ -39,7 +40,8 @@ export type DotnetAstExtractorOptions = {
 /** Default maximum depth of the test-reach BFS (hypothesis: no configured depth existed before). */
 export const DEFAULT_TEST_PATH_MAX_DEPTH = 10;
 
-function listCsFiles(root: string, exts: Set<string> = CODE_EXTS): string[] {
+/** Files under `root` with one of `exts` (`.cs` by default, `.csproj` for projects and fingerprint); build dirs skipped. */
+function listSourceFiles(root: string, exts: Set<string> = CODE_EXTS): string[] {
   const out: string[] = [];
   const walk = (dir: string) => {
     for (const name of readdirSync(dir)) {
@@ -70,7 +72,7 @@ const FINGERPRINT_EXTS = new Set([".cs", ".csproj"]);
 
 /** Content-ish fingerprint of C# sources and `.csproj` files under root (path + mtime). */
 export function fingerprintDotnetSources(root: string): string {
-  const files = listCsFiles(resolve(root), FINGERPRINT_EXTS).sort();
+  const files = listSourceFiles(resolve(root), FINGERPRINT_EXTS).sort();
   return createHash("sha256")
     .update(files.map((f) => rel(resolve(root), f) + ":" + statSync(f).mtimeMs).join("|"))
     .digest("hex")
@@ -398,7 +400,7 @@ function attributesBefore(masked: string, raw: string, start: number): NodeAttri
         const text = masked.slice(a, b);
         const paren = text.indexOf("(");
         const originalName = (paren < 0 ? text : text.slice(0, paren)).replace(/\s+/g, "");
-        const name = originalName.replace(/^global::/, "").split(".").pop()!.replace(/Attribute$/, "");
+        const name = normalizeAttributeName(originalName);
         if (!name) continue;
         const args: AttributeArgument[] = [];
         if (paren >= 0) {
@@ -458,6 +460,8 @@ const NOT_TYPES = new Set(("abstract as base bool break byte case catch char che
   "ulong unchecked unsafe ushort using virtual void volatile while var dynamic async await yield record partial get set " +
   "init add remove when where nameof not and or with global nint nuint let from select orderby group into join on " +
   "equals by ascending descending required scoped").split(" "));
+/** Whether the first segment of a type reference (after `global::`) is a keyword, so not a type. */
+const isKeywordHead = (reference: string) => NOT_TYPES.has(reference.replace(/^global::/, "").split(/[.<]/)[0]);
 /** Words that follow an expression, so `x is` / `x in` is never a declaration or a cast. */
 const AFTER_EXPRESSION = new Set(["is", "as", "in", "and", "or", "not", "when", "with", "switch", "where", "select",
   "into", "on", "equals", "by", "ascending", "descending", "orderby", "group", "join", "let", "from"]);
@@ -512,7 +516,7 @@ function collectTypeUses(source: Source): TypeUse[] {
   const add = (offset: number, flags: Omit<TypeUse, "reference" | "offset"> = {}) => {
     if (uses.has(offset)) return;
     const hit = readType(text, offset);
-    if (!hit || NOT_TYPES.has(hit.type.replace(/^global::/, "").split(/[.<]/)[0])) return;
+    if (!hit || isKeywordHead(hit.type)) return;
     uses.set(offset, { reference: hit.type, offset, ...flags });
   };
   const after = (re: RegExp, flags: Omit<TypeUse, "reference" | "offset"> = {}) => {
@@ -718,7 +722,7 @@ function emitTypeUseImports(
       const generic = reference.match(/^[^<]+<(.*)>$/);
       for (const argument of generic ? splitTopLevel(generic[1]) : []) {
         const inner = argument.replace(/(?:\?|\[[\s,]*\])+$/, "");
-        if (TYPE_NAME.test(inner.replace(/<.*>$/, "")) && !NOT_TYPES.has(inner.replace(/^global::/, "").split(/[.<]/)[0])) {
+        if (TYPE_NAME.test(inner.replace(/<.*>$/, "")) && !isKeywordHead(inner)) {
           use(inner, offset, [inner]);
         }
       }
@@ -853,9 +857,6 @@ export const DEFAULT_ENTRYPOINT_ATTRIBUTES: readonly string[] = [
   "Task",
 ];
 
-/** Attribute name as stored on nodes: no `global::`, namespace nor `Attribute` suffix. */
-const attributeKey = (name: string) => name.trim().replace(/^global::/, "").split(".").pop()!.replace(/Attribute$/, "");
-
 /** `PackageReference` ids of a known test framework (xUnit, NUnit, MSTest), case-insensitive. */
 const TEST_PACKAGE_RE = /^(?:xunit|nunit|mstest)(?:\.|$)/i;
 
@@ -866,7 +867,7 @@ const TEST_PACKAGE_RE = /^(?:xunit|nunit|mstest)(?:\.|$)/i;
  */
 function readProjects(root: string): Map<string, boolean> {
   const projects = new Map<string, boolean>();
-  for (const project of listCsFiles(root, new Set([".csproj"]))) {
+  for (const project of listSourceFiles(root, new Set([".csproj"]))) {
     const text = readFileSync(project, "utf8").replace(/<!--[\s\S]*?-->/g, "");
     const test = [...text.matchAll(/<PackageReference\b[^>]*?\bInclude\s*=\s*"([^"]+)"/gi)]
       .some(m => TEST_PACKAGE_RE.test(m[1].trim()));
@@ -1203,7 +1204,7 @@ export class DotnetAstExtractor implements Extractor {
 
   async extract(input: { repoKey: string; rootLabel: string }): Promise<GraphDocument> {
     const root = resolve(this.options.boundRoot);
-    const sources: Source[] = listCsFiles(root).sort().map(abs => {
+    const sources: Source[] = listSourceFiles(root).sort().map(abs => {
       const raw = readFileSync(abs, "utf8");
       const text = maskLiterals(raw);
       const classes = extractClasses(text, raw);
@@ -1579,7 +1580,7 @@ export class DotnetAstExtractor implements Extractor {
     const nodes = [...nodeMap.values()];
     const edges = [...edgeMap.values()];
     const withoutCalls = classifyMethodsWithoutCalls(sources, hierarchy, methodId, edges,
-      new Set([...DEFAULT_ENTRYPOINT_ATTRIBUTES, ...this.options.entrypointAttributes ?? []].map(attributeKey)));
+      new Set([...DEFAULT_ENTRYPOINT_ATTRIBUTES, ...this.options.entrypointAttributes ?? []].map(normalizeAttributeName)));
     return { schemaVersion: GRAPH_SCHEMA_VERSION, target: { repoKey: input.repoKey, rootLabel: input.rootLabel },
       builtAt: new Date().toISOString(), sourceFingerprint: fingerprintDotnetSources(root),
       extractorId: this.id, extractorVersion: this.version, nodes, edges,

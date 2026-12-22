@@ -14,6 +14,7 @@ import {
   type SampledCount,
   type StorageMode,
 } from "../contracts/types.js";
+import { normalizeAttributeName } from "../contracts/attribute-name.js";
 import type { Extractor, GraphStore } from "./ports.js";
 
 export type CodeGraphOptions = {
@@ -134,20 +135,15 @@ export type KeywordQueryPayload = {
   };
 };
 
-/** Bare attribute name: no `global::`, namespace or `Attribute` suffix. */
-function attributeKey(name: string): string {
-  return name.replace(/\s+/g, "").replace(/^global::/, "").split(".").pop()!.replace(/Attribute$/, "");
-}
-
 /**
  * Whether `node` satisfies every attribute condition. No filter (or an empty one) accepts any
  * node; otherwise only `class`/`method` nodes qualify.
  */
-export function matchesAttributeFilter(node: GraphNode | undefined, filter?: AttributeFilter[]): boolean {
+function matchesAttributeFilter(node: GraphNode | undefined, filter?: AttributeFilter[]): boolean {
   if (!filter?.length) return true;
   if (!node || (node.kind !== "class" && node.kind !== "method")) return false;
   return filter.every(({ name, present = true, argument }) => {
-    const key = attributeKey(name);
+    const key = normalizeAttributeName(name);
     const found = (node.attributes ?? []).some(attribute => attribute.name === key &&
       (argument === undefined || attribute.arguments.some(arg => arg.name === argument)));
     return found === present;

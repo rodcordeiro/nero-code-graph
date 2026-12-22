@@ -20,3 +20,4 @@ export {
   parseNodeId,
   type NodeIdParts,
 } from "./node-id.js";
+export { normalizeAttributeName } from "./attribute-name.js";
