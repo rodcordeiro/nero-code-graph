@@ -1055,6 +1055,46 @@ export class DotnetAstExtractor implements Extractor {
             }
           }
         };
+        /**
+         * Method group (spec 002): an identifier or member access without argument list, used as a
+         * call argument or on the right of `+=`, yields `dispatches` caller → referenced method.
+         * `INFERRED` with one local target; `AMBIGUOUS` with several or a collapsed id; nothing when
+         * it does not resolve. Evidence: line of the expression.
+         */
+        const emitMethodGroup = (expression: string, offset: number) => {
+          const group = expression.trim().match(/^(?:[A-Za-z_]\w*\s*:(?!:)\s*)?(?:((?:this|[A-Za-z_]\w*)(?:\s*\.\s*[A-Za-z_]\w*)*?)\s*\.\s*)?([A-Za-z_]\w*)$/);
+          if (!group) return;
+          const receiver = group[1]?.replace(/\s+/g, "");
+          const name = group[2];
+          const bound = (symbol: string) => bindings.some(b => b.name === symbol && b.start < offset && offset <= b.end);
+          let targets: Target[];
+          if (!receiver || receiver === "this") {
+            // A local, parameter, field or property with the same name is a value, not a method group.
+            if (receiver === "this" ? fields.some(f => f.name === name) : bound(name)) return;
+            targets = source.methods.filter(m => m.owner === caller.owner && m.name === name).map(method => ({ source, method }));
+          } else {
+            const declared = bindingType(receiver, offset, 1);
+            // An untyped receiver does not resolve; a capitalised unbound name is a static type.
+            if (declared === null && (!/^[A-Z]/.test(receiver) || bound(receiver.split(".")[0]))) return;
+            const type = (declared ?? receiver).replace(/\?$/, "");
+            const verified = hierarchy.lookup({ source, owner: caller.owner }, type);
+            const bare = type.replace(/^global::/, "");
+            const owners = verified ? [verified] : type.startsWith("global::") ? [] : accessible.flatMap(s => s.classes.filter(c =>
+              bare.includes(".") ? qualifiedName(s, c) === bare : c.name === bare).map(owner => ({ source: s, owner })));
+            targets = owners.flatMap(o => o.source.methods.filter(m => m.owner === o.owner && m.name === name)
+              .map(method => ({ source: o.source, method })));
+          }
+          const ids = new Set(targets.map(target => methodId(target.source, target.method)));
+          const certain = ids.size === 1 && idCounts.get([...ids][0]) === 1 && idCounts.get(methodId(source, caller)) === 1;
+          for (const to of ids) {
+            addEdge({ from: methodId(source, caller), to, kind: "dispatches", provenance: certain ? "INFERRED" : "AMBIGUOUS",
+              evidence: { file: source.path, line: lineAt(text, offset) } });
+          }
+        };
+        for (const subscription of body.matchAll(/\+=\s*([A-Za-z_][\w.\s]*?)\s*;/g)) {
+          const start = subscription.index + subscription[0].indexOf(subscription[1]);
+          emitMethodGroup(subscription[1], caller.bodyStart + start);
+        }
         const callRe = /(?:(\b(?:this\.)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*(?:\?\.|\.)\s*)?\b([A-Za-z_]\w*)\s*(?:<[^;{}()]+>)?\s*\(/g;
         for (const call of body.matchAll(callRe)) {
           const name = call[2];
@@ -1063,6 +1103,13 @@ export class DotnetAstExtractor implements Extractor {
           const offset = caller.bodyStart + call.index;
           // Do not treat a local-function declaration or constructor as an invocation.
           const prefix = body.slice(Math.max(0, call.index - 40), call.index);
+          {
+            const open = offset + call[0].lastIndexOf("(");
+            const close = matching(text, open, "(", ")");
+            if (close > open) for (const [start, end] of argumentRanges(text, open, close)) {
+              emitMethodGroup(text.slice(start, end), start + text.slice(start, end).search(/\S/));
+            }
+          }
           if (/\bnew\s*$/.test(prefix)) continue;
           {
             const open = offset + call[0].lastIndexOf("(");
@@ -1100,6 +1147,7 @@ export class DotnetAstExtractor implements Extractor {
     return { schemaVersion: GRAPH_SCHEMA_VERSION, target: { repoKey: input.repoKey, rootLabel: input.rootLabel },
       builtAt: new Date().toISOString(), sourceFingerprint: fingerprintDotnetSources(root),
       extractorId: this.id, extractorVersion: this.version, nodes, edges,
-      stats: { nodeCount: nodes.length, edgeCount: edges.length, unresolvedBases } };
+      stats: { nodeCount: nodes.length, edgeCount: edges.length, unresolvedBases,
+        dispatchLinks: edges.filter(edge => edge.kind === "dispatches").length } };
   }
 }
