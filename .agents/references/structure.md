@@ -4,7 +4,7 @@ Checkout factual:
 
 ```text
 nero-code-graph/
-  src/contracts/     # schemaVersion 1
+  src/contracts/     # schemaVersion 2 (lê v1)
   src/codegraph/     # CodeGraph + FixtureExtractor + MemoryStore
   src/extractors/    # typescript-ast, php-ast, dotnet-ast
   src/store/         # ProjectArtifactStore + knowledge_mirror + allowlist

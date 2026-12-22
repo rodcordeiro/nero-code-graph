@@ -3,6 +3,7 @@ export type {
   GraphDocument,
   GraphEdge,
   GraphNode,
+  GraphSchemaVersion,
   NodeKind,
   Provenance,
   QueryEnvelope,
@@ -18,6 +19,7 @@ export {
   makeNodeId,
   normalizeRelativePath,
   parseNodeId,
+  type DataStoreNodeKind,
   type NodeIdParts,
 } from "./node-id.js";
 export { normalizeAttributeName } from "./attribute-name.js";

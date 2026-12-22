@@ -12,7 +12,7 @@ function fixture(): GraphDocument {
     location: { file: `src/Service${index}.ts`, line: 1 },
   }));
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     target: { repoKey: "pagination", rootLabel: "fixture" },
     builtAt: "2026-11-13T00:00:00.000Z",
     sourceFingerprint: "fixture",

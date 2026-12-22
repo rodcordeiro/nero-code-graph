@@ -10,7 +10,7 @@ function stubExtractor(nodes: GraphNode[], edges: GraphEdge[], stats: GraphDocum
     version: "1.0.0",
     async extract(input) {
       return {
-        schemaVersion: 1,
+        schemaVersion: 2,
         target: input,
         builtAt: "2026-01-01T00:00:00.000Z",
         sourceFingerprint: "fp",

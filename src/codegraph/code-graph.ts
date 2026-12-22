@@ -488,6 +488,8 @@ export class CodeGraph {
   }
 
   private async isStale(doc: GraphDocument): Promise<boolean> {
+    // Every extractor emits GRAPH_SCHEMA_VERSION: an older stored document needs a rebuild (ADR-0006).
+    if (doc.schemaVersion !== GRAPH_SCHEMA_VERSION) return true;
     if (
       doc.extractorId !== this.extractor.id ||
       doc.extractorVersion !== this.extractor.version
@@ -516,7 +518,7 @@ export class CodeGraph {
       stale: await this.isStale(doc),
       backend: this.backend,
       contentHash: contentHash(doc),
-      schemaVersion: GRAPH_SCHEMA_VERSION,
+      schemaVersion: doc.schemaVersion,
     };
   }
 }

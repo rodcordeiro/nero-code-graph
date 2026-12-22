@@ -1,17 +1,19 @@
 # Contracts
 
-Tipos canônicos: `src/contracts/`. Golden: `fixtures/minimal/graph.golden.json`. Esta página guarda só as regras que os tipos não contam.
+Tipos canônicos: `src/contracts/`. Golden: `fixtures/minimal/graph.golden.json` (v1) e `fixtures/minimal/graph.golden.v2.json` (v2, nós de dados). Esta página guarda só as regras que os tipos não contam.
 
-## GraphDocument (schemaVersion 1)
+## GraphDocument (schemaVersion 2)
+
+- **v2** ([ADR-0006](../../docs/ADRs/0006-schema-v2-nos-de-dados.md)): tipos de nó `property`, `table`, `column`; relações `reads`, `writes`, `maps_to`. Os três extratores emitem v2; o `CodeGraph` lê v1 e v2.
 
 - **Identidade:** `target.repoKey` / `rootLabel`; nunca caminho absoluto da máquina. `location.file` é relativo ao bound root, com `/`.
-- **`Node.id`** = `kind:relative/path#symbol` (`makeNodeId`). Fica estável entre rebuilds enquanto o símbolo não muda (Q10). Sobrecargas no mesmo arquivo colapsam num id só (limite do v1).
+- **`Node.id`** = `kind:relative/path#symbol` (`makeNodeId`); `property` usa `#Classe.Propriedade`; `table:NOME` e `column:TABELA.COLUNA` não têm caminho e saem em maiúsculas, sem owner. Fica estável entre rebuilds enquanto o símbolo não muda (Q10). Sobrecargas no mesmo arquivo colapsam num id só (limite do v1).
 - **Manifest** (`kind: code-graph-manifest`) no Knowledge Repo: fingerprint, builtAt, `primaryLocation` relativa e contagens. **Nunca** nodes/edges/`links:` (Q13).
 - **Rebuild:** `trigger` explícito ou mismatch de fingerprint; `codeOnly: true`.
 
 ## Freshness
 
-`stale` é true quando muda qualquer um destes: `gitCommit` (HEAD), `sourceFingerprint`, `extractorId` ou `extractorVersion`. Mudar a versão de um extrator, para cima ou para baixo, invalida os artefatos existentes sem precisar de migration: rode `cg_generate_graph` antes de citar a estrutura. Com strict freshness, a consulta recusa o artefato a menos que venha `allowStale`.
+`stale` é true quando muda qualquer um destes: `schemaVersion` (documento v1 com extrator v2), `gitCommit` (HEAD), `sourceFingerprint`, `extractorId` ou `extractorVersion`. Mudar a versão de um extrator, para cima ou para baixo, invalida os artefatos existentes sem precisar de migration: rode `cg_generate_graph` antes de citar a estrutura. Com strict freshness, a consulta recusa o artefato a menos que venha `allowStale`.
 
 ## QueryEnvelope
 

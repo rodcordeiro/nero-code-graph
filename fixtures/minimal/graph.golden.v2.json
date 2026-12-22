@@ -1,0 +1,113 @@
+{
+  "schemaVersion": 2,
+  "target": {
+    "repoKey": "fixture.minimal",
+    "rootLabel": "fixtures/minimal"
+  },
+  "builtAt": "2026-12-22T00:00:00.000Z",
+  "sourceFingerprint": "fixture-minimal-v2",
+  "gitCommit": "0000000000000000000000000000000000000000",
+  "extractorId": "fake",
+  "extractorVersion": "0.0.0",
+  "nodes": [
+    {
+      "id": "file:src/Orders/Order.cs#Order.cs",
+      "kind": "file",
+      "name": "Order.cs",
+      "location": { "file": "src/Orders/Order.cs", "line": 1 }
+    },
+    {
+      "id": "class:src/Orders/Order.cs#Order",
+      "kind": "class",
+      "name": "Order",
+      "location": { "file": "src/Orders/Order.cs", "line": 3 }
+    },
+    {
+      "id": "property:src/Orders/Order.cs#Order.Total",
+      "kind": "property",
+      "name": "Total",
+      "location": { "file": "src/Orders/Order.cs", "line": 5 }
+    },
+    {
+      "id": "method:src/Orders/Order.cs#Close",
+      "kind": "method",
+      "name": "Close",
+      "location": { "file": "src/Orders/Order.cs", "line": 7 }
+    },
+    {
+      "id": "table:ORDERS",
+      "kind": "table",
+      "name": "ORDERS",
+      "objectType": "table",
+      "location": { "file": "src/Orders/Order.cs", "line": 9 }
+    },
+    {
+      "id": "column:ORDERS.TOTAL",
+      "kind": "column",
+      "name": "TOTAL",
+      "location": { "file": "src/Orders/Order.cs", "line": 9 }
+    }
+  ],
+  "edges": [
+    {
+      "from": "file:src/Orders/Order.cs#Order.cs",
+      "to": "class:src/Orders/Order.cs#Order",
+      "kind": "contains",
+      "provenance": "EXTRACTED",
+      "evidence": { "file": "src/Orders/Order.cs", "line": 3 }
+    },
+    {
+      "from": "class:src/Orders/Order.cs#Order",
+      "to": "property:src/Orders/Order.cs#Order.Total",
+      "kind": "contains",
+      "provenance": "EXTRACTED",
+      "evidence": { "file": "src/Orders/Order.cs", "line": 5 }
+    },
+    {
+      "from": "class:src/Orders/Order.cs#Order",
+      "to": "method:src/Orders/Order.cs#Close",
+      "kind": "method",
+      "provenance": "EXTRACTED",
+      "evidence": { "file": "src/Orders/Order.cs", "line": 7 }
+    },
+    {
+      "from": "table:ORDERS",
+      "to": "column:ORDERS.TOTAL",
+      "kind": "contains",
+      "provenance": "INFERRED",
+      "evidence": { "file": "src/Orders/Order.cs", "line": 9 }
+    },
+    {
+      "from": "method:src/Orders/Order.cs#Close",
+      "to": "property:src/Orders/Order.cs#Order.Total",
+      "kind": "reads",
+      "provenance": "EXTRACTED",
+      "evidence": { "file": "src/Orders/Order.cs", "line": 8 }
+    },
+    {
+      "from": "method:src/Orders/Order.cs#Close",
+      "to": "column:ORDERS.TOTAL",
+      "kind": "writes",
+      "provenance": "INFERRED",
+      "evidence": { "file": "src/Orders/Order.cs", "line": 9 }
+    },
+    {
+      "from": "class:src/Orders/Order.cs#Order",
+      "to": "table:ORDERS",
+      "kind": "maps_to",
+      "provenance": "EXTRACTED",
+      "evidence": { "file": "src/Orders/Order.cs", "line": 3 }
+    },
+    {
+      "from": "property:src/Orders/Order.cs#Order.Total",
+      "to": "column:ORDERS.TOTAL",
+      "kind": "maps_to",
+      "provenance": "EXTRACTED",
+      "evidence": { "file": "src/Orders/Order.cs", "line": 5 }
+    }
+  ],
+  "stats": {
+    "nodeCount": 6,
+    "edgeCount": 8
+  }
+}

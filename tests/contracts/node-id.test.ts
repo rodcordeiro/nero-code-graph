@@ -34,4 +34,13 @@ describe("Node.id (Q10)", () => {
       symbol: "IPaymentClient",
     });
   });
+
+  it("builds data-node ids (ADR-0006): property keeps the path, table/column are upper-cased with no path", () => {
+    expect(makeNodeId({ kind: "property", relativePath: "src\\Orders\\Order.cs", symbol: "Order.Total" }))
+      .toBe("property:src/Orders/Order.cs#Order.Total");
+    expect(makeNodeId({ kind: "table", symbol: "dbo_orders" })).toBe("table:DBO_ORDERS");
+    expect(makeNodeId({ kind: "column", symbol: "Orders.Total" })).toBe("column:ORDERS.TOTAL");
+    expect(parseNodeId("column:ORDERS.TOTAL")).toEqual({ kind: "column", symbol: "ORDERS.TOTAL" });
+    expect(() => parseNodeId("view:ORDERS")).toThrow();
+  });
 });

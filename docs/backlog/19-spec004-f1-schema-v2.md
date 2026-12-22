@@ -10,10 +10,19 @@
 
 **Blocked by:** —
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] ADR 0006 no formato dos existentes, com as decisões e hipóteses acima.
-- [ ] Um documento v1 gravado aparece stale com o extrator v2 e deixa de estar após o rebuild (estender o teste de freshness existente, sem teste duplicado).
-- [ ] Golden v2 válido pelo mesmo teste de contrato do golden v1; ids novos passam por `makeNodeId`.
-- [ ] Host aceita `reads`/`writes`/`maps_to` no `relationFilter`.
-- [ ] `npm test` e typecheck verdes.
+- [x] ADR 0006 no formato dos existentes, com as decisões e hipóteses acima.
+- [x] Um documento v1 gravado aparece stale com o extrator v2 e deixa de estar após o rebuild (estender o teste de freshness existente, sem teste duplicado).
+- [x] Golden v2 válido pelo mesmo teste de contrato do golden v1; ids novos passam por `makeNodeId`.
+- [x] Host aceita `reads`/`writes`/`maps_to` no `relationFilter`.
+- [x] `npm test` e typecheck verdes.
+
+**Notas da entrega:**
+- ADR: [0006](../ADRs/0006-schema-v2-nos-de-dados.md). Golden v2: `fixtures/minimal/graph.golden.v2.json`.
+- Stale por schema: o `CodeGraph` marca stale todo documento com `schemaVersion` diferente de `GRAPH_SCHEMA_VERSION`. Por isso TS (0.2.0) e PHP (0.1.1) **não** mudaram de versão; só `dotnet-ast` subiu para 0.5.0.
+- `QueryEnvelope.schemaVersion` passou a refletir o documento lido (antes era a constante).
+- `FixtureExtractor` carimba o `schemaVersion` atual, como já fazia com id/versão; o teste de freshness grava o golden v1 cru no store para simular o artefato antigo (substituiu o caso 0.3.0 → 0.4.0 da spec 003).
+- `GraphNode` ganhou `owner`/`objectType` opcionais. `declaredType` da propriedade fica para a fatia de propriedades (ticket 20).
+- Desvio: o host não tem filtro por tipo de nó hoje; nada a estender. Fica registrado no ADR.
+- Manifest do Knowledge Repo continua `schemaVersion` 1 (não carrega nós).

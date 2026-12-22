@@ -12,7 +12,7 @@ import {
   ProjectArtifactStore,
   assertBoundRootAllowed,
 } from "../../src/store/project-artifact-store.js";
-import type { GraphDocument } from "../../src/contracts/types.js";
+import { GRAPH_SCHEMA_VERSION, type GraphDocument } from "../../src/contracts/types.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const goldenPath = join(root, "fixtures/minimal/graph.golden.json");
@@ -47,7 +47,7 @@ describe("ProjectArtifactStore", () => {
     expect(again?.nodes.length).toBeGreaterThan(0);
     const raw = await readFile(store.artifactPath, "utf8");
     const parsed = JSON.parse(raw) as GraphDocument;
-    expect(parsed.schemaVersion).toBe(1);
+    expect(parsed.schemaVersion).toBe(GRAPH_SCHEMA_VERSION);
     expect(store.artifactPath.replace(/\\/g, "/")).toContain(
       ".nero-code-graph/graph.json",
     );

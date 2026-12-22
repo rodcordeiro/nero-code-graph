@@ -8,6 +8,7 @@ import {
   FixtureExtractor,
   MemoryGraphStore,
 } from "../../src/codegraph/index.js";
+import { GRAPH_SCHEMA_VERSION, type GraphDocument } from "../../src/contracts/index.js";
 import { DotnetAstExtractor } from "../../src/extractors/dotnet-ast-extractor.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -18,14 +19,21 @@ describe("freshness (stale + strict + V5)", () => {
   it.each([
     { id: "replacement", version: "0.0.0" },
     { id: "fake", version: "0.0.1" },
-    // Spec 003: a document of the previous dotnet-ast release (namespace imports) is stale.
-    { id: "dotnet-ast", version: "0.4.0", previousVersion: "0.3.0" },
-  ])("marks extractor changes stale and requires rebuild for $id@$version", async ({ id, version, previousVersion }) => {
+    // Spec 004 / ADR-0006: the stored golden v1 (same extractor id and version) is read by the
+    // status and is stale because the active extractor produces schemaVersion 2.
+    { id: "dotnet-ast", version: "0.5.0", storedV1: true },
+  ])("marks extractor changes stale and requires rebuild for $id@$version", async ({ id, version, storedV1 }) => {
     const store = new MemoryGraphStore();
     const indexed = await new CodeGraph({
       extractor: new FixtureExtractor(goldenPath), store,
     }).rebuild({ repoKey: "migration", rootLabel: "fixture" });
-    if (previousVersion) await store.write({ ...indexed, extractorId: id, extractorVersion: previousVersion });
+    expect(indexed.schemaVersion).toBe(GRAPH_SCHEMA_VERSION);
+    if (storedV1) {
+      const v1 = JSON.parse(readFileSync(goldenPath, "utf8")) as GraphDocument;
+      expect(v1.schemaVersion).toBe(1);
+      await store.write({ ...v1, sourceFingerprint: indexed.sourceFingerprint, extractorId: id, extractorVersion: version });
+      expect((await new CodeGraph({ extractor: new FixtureExtractor(goldenPath), store }).status()).nodeCount).toBe(8);
+    }
     const cg = new CodeGraph({
       store,
       strictFreshness: true,
@@ -135,7 +143,7 @@ public class LegacyOrders {
     const after = await cg.status();
     expect(after.stale).toBe(false);
     expect(after.sourceFingerprint).not.toBe(before.sourceFingerprint);
-    expect(after.extractorVersion).toBe("0.4.0");
+    expect(after.extractorVersion).toBe("0.5.0");
     expect(await callers()).toEqual(["method:src/Api/LegacyOrders.cs#place", "method:src/Api/OrdersController.cs#create"]);
   });
 });
