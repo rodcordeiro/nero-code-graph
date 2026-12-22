@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { readdirSync, statSync } from "node:fs";
-import { dirname, extname, join, relative, resolve } from "node:path";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import ts from "typescript";
 import { createModuleResolver, type ModuleResolver } from "./module-resolver.js";
 import { createRootGuard, isPathInsideRoot } from "./root-guard.js";
@@ -8,8 +8,15 @@ import { readBoundTsconfig } from "./tsconfig.js";
 
 const CODE_EXTS = new Set([".ts", ".tsx", ".mts", ".cts"]);
 
+const isTsSource = (path: string) => CODE_EXTS.has(extname(path));
+const isPackageJson = (path: string) => basename(path) === "package.json";
+
 /** TS sources under `root` (absolute paths), without dependencies, build output and links that leave `root`. */
 export function listTsFiles(root: string): string[] {
+  return listFiles(root, isTsSource);
+}
+
+function listFiles(root: string, accepts: (path: string) => boolean): string[] {
   const guard = createRootGuard(root);
   const out: string[] = [];
   const walk = (dir: string) => {
@@ -22,7 +29,7 @@ export function listTsFiles(root: string): string[] {
       if (entry.isSymbolicLink() && !guard.contains(full)) continue;
       const st = entry.isSymbolicLink() ? statSync(full) : entry;
       if (st.isDirectory()) walk(full);
-      else if (CODE_EXTS.has(extname(name))) out.push(full);
+      else if (accepts(full)) out.push(full);
     }
   };
   walk(root);
@@ -34,13 +41,32 @@ export function rel(root: string, abs: string): string {
   return relative(root, abs).replace(/\\/g, "/");
 }
 
-/** Fingerprint of the TS sources under root (path + mtime) and of the tsconfig files in effect (path + text). */
+/** Fields of a package.json that change what a module specifier resolves to. */
+const RESOLUTION_FIELDS = ["name", "type", "exports", "imports", "main", "types", "typings", "typesVersions"];
+
+/** {@link RESOLUTION_FIELDS} of the package.json at `path`; its whole text when it is not valid JSON. */
+function resolutionFields(path: string): string {
+  const text = readFileSync(path, "utf8");
+  try {
+    const manifest = JSON.parse(text) as Record<string, unknown> | null;
+    return JSON.stringify(RESOLUTION_FIELDS.map((field) => manifest?.[field]));
+  } catch {
+    return text;
+  }
+}
+
+/**
+ * Fingerprint of the TS sources under root (path + mtime), of the tsconfig files in effect (path +
+ * text) and of what the package.json files say about module resolution. `node_modules` stays out.
+ */
 export function fingerprintTsSources(boundRoot: string): string {
   const root = resolve(boundRoot);
-  const files = listTsFiles(root).sort();
+  const listed = listFiles(root, (path) => isTsSource(path) || isPackageJson(path)).sort();
+  const files = listed.filter(isTsSource);
+  const packages = listed.filter(isPackageJson).map((path) => rel(root, path) + ":" + resolutionFields(path));
   const configs = [...readBoundTsconfig(createRootGuard(root)).sources].map(([path, text]) => rel(root, path) + ":" + text);
   return createHash("sha256")
-    .update([...files.map((f) => rel(root, f) + ":" + statSync(f).mtimeMs), ...configs.sort()].join("|"))
+    .update([...files.map((f) => rel(root, f) + ":" + statSync(f).mtimeMs), ...configs.sort(), ...packages].join("|"))
     .digest("hex")
     .slice(0, 16);
 }

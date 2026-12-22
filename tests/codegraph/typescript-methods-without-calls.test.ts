@@ -135,6 +135,17 @@ it("takes a link from the method to itself as incoming, like dotnet-ast", async 
   });
 });
 
+it("leaves accessors out, since their reads are not measured, but not a method that shares their id", async () => {
+  expect(await reasons({
+    "Accessors.ts": `import { Base } from "missing";
+export class Accessors extends Base { get size() { return 1; } set size(n) {} override get far() { return 1; } }
+`,
+    "Shared.ts": "export class Reader { get item() { return 1; } }\nexport class Plain { item() {} }\n",
+  })).toEqual({
+    entrypoint: [], interfaceMemberWithoutCallers: [], implementationWithoutInbound: [], unexplained: ["Shared.ts#item"],
+  });
+});
+
 it("does not invent an entry point for a command handler that nobody local reaches", async () => {
   expect(await reasons({
     "Handlers.ts": `import { CommandHandler, EventsHandler, ICommandHandler } from "@nestjs/cqrs";

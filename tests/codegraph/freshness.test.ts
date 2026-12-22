@@ -10,6 +10,7 @@ import {
 } from "../../src/codegraph/index.js";
 import { GRAPH_SCHEMA_VERSION, type GraphDocument } from "../../src/contracts/index.js";
 import { DotnetAstExtractor } from "../../src/extractors/dotnet-ast-extractor.js";
+import { TypescriptAstExtractor } from "../../src/extractors/typescript-ast-extractor.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const goldenPath = join(root, "fixtures/minimal/graph.golden.json");
@@ -56,6 +57,19 @@ describe("freshness (stale + strict + V5)", () => {
     expect(status.stale).toBe(false);
     expect(status.extractorId).toBe(id);
     expect(status.extractorVersion).toBe(version);
+  });
+
+  it("refuses a typescript-ast 0.2.0 document of unchanged sources until the 0.3.0 rebuild", async () => {
+    const store = new MemoryGraphStore();
+    const cg = new CodeGraph({
+      extractor: new TypescriptAstExtractor({ boundRoot: join(root, "fixtures/ts-pilot") }), store, strictFreshness: true,
+    });
+    const target = { repoKey: "ts-upgrade", rootLabel: "fixture" };
+    await store.write({ ...await cg.rebuild(target), extractorVersion: "0.2.0" });
+    expect(await cg.status()).toMatchObject({ stale: true, extractorVersion: "0.2.0" });
+    expect((await cg.queryGraph("PlaceOrder")).payload).toEqual({ error: "graph_stale" });
+    await cg.rebuild(target);
+    expect(await cg.status()).toMatchObject({ stale: false, extractorVersion: "0.3.0" });
   });
 
   it("marks stale when HEAD diverges from indexed gitCommit", async () => {

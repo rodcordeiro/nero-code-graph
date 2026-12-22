@@ -1,5 +1,5 @@
 import { statSync } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import ts from "typescript";
 import type { RootGuard } from "./root-guard.js";
 
@@ -7,7 +7,7 @@ import type { RootGuard } from "./root-guard.js";
 export type ModuleResolver = {
   /** For the compiler host. */
   resolve(specifier: ts.StringLiteralLike, from: ts.SourceFile): ts.ResolvedModuleFull | undefined;
-  /** Absolute path of the local file the specifier names; undefined for packages and unresolved ones. */
+  /** Absolute path of the graph source the specifier names; undefined for any other file, packages and unresolved ones. */
   localTarget(specifier: ts.StringLiteralLike, from: ts.SourceFile): string | undefined;
 };
 
@@ -39,11 +39,7 @@ export function createModuleResolver(
     resolve: resolveSpecifier,
     localTarget(specifier, from) {
       const found = resolveSpecifier(specifier, from)?.resolvedFileName;
-      const source = found && sources.get(canonical(found));
-      if (source) return source;
-      // A relative import of a file that is not a TS source (`./data.json`) keeps its edge.
-      const other = relativeFile(guard, from.fileName, specifier.text);
-      return other && !relative(guard.root, other).split(sep).includes("node_modules") ? other : undefined;
+      return found && sources.get(canonical(found));
     },
   };
 }

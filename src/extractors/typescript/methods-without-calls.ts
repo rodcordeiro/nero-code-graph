@@ -21,7 +21,8 @@ const REASONS: readonly MethodWithoutCallsReason[] =
 
 /**
  * Classifies the `method` nodes with no incoming `calls` or `dispatches`; run it after every edge
- * exists. As in `dotnet-ast`, a link from a method to itself counts as incoming. Reasons:
+ * exists. As in `dotnet-ast`, a link from a method to itself counts as incoming. Accessors stay
+ * out: reading or assigning them is not measured. Reasons:
  * - `entrypoint`: a framework decorator, a top-level `main` or `bootstrap`, or an override of a
  *   member that no local base declares;
  * - `interfaceMemberWithoutCallers`: a member declared on an interface;
@@ -45,7 +46,9 @@ export function classifyMethodsWithoutCalls(
   };
   for (const { id, kind } of draft.nodes) {
     if (kind !== "method" || inbound.has(id)) continue;
-    const found = new Set(draft.declarationsOf(id).map((member) => reasonOf(member, checker, hierarchy, sources)));
+    const members = draft.declarationsOf(id).filter((member) => !ts.isAccessor(member));
+    if (!members.length) continue;
+    const found = new Set(members.map((member) => reasonOf(member, checker, hierarchy, sources)));
     ids[REASONS.find((reason) => found.has(reason)) ?? "unexplained"].push(id);
   }
   return {

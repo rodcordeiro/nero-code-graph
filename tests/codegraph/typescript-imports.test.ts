@@ -149,6 +149,25 @@ export class Caller { go(a: A, b: B, c: C, d: D) { a.a(); b.b(); c.c(); d.d(); }
   });
 });
 
+describe("TypeScript imports: targets that are not sources of the graph", () => {
+  it("links the source a specifier names, and nothing when it names another kind of file", async () => {
+    const cg = await graph({
+      "repo/tsconfig.json": tsconfig({ ...bundler, resolveJsonModule: true }),
+      "repo/data.json": '{ "a": 1 }',
+      "repo/plain.js": "export const plain = 1;\n",
+      "repo/dist/built.ts": "export const built = 1;\n",
+      "repo/both.js": "export const both = 1;\n",
+      "repo/both.ts": "export const both = 1;\n",
+      "repo/Caller.ts": `import data from "./data.json";
+import { plain } from "./plain.js";
+export { built } from "./dist/built";
+import { both } from "./both.js";
+`,
+    });
+    expect(await importsOf(cg, "Caller.ts")).toEqual(["4 file:both.ts#both.ts EXTRACTED"]);
+  });
+});
+
 describe("TypeScript imports: nothing outside the bound root is read", () => {
   const link = (ws: { dir: string }, target: string, path: string) => {
     mkdirSync(dirname(join(ws.dir, path)), { recursive: true });
@@ -240,6 +259,24 @@ describe("TypeScript imports: tsconfig lifecycle", () => {
     expect(await stale()).toBe(false);
     ws.write("repo/config/base.json", tsconfig({ baseUrl: "." }));
     expect(await stale()).toBe(true);
+  });
+
+  it("goes stale when a package.json changes how modules resolve, and not for its other fields", async () => {
+    const pkg = (fields: object) => JSON.stringify({ name: "@app/lib", type: "module", ...fields });
+    const ws = workspace({
+      "repo/a.ts": "export const a = 1;\n",
+      "repo/packages/lib/package.json": pkg({ version: "1.0.0" }),
+    });
+    const stale = async () => (await ws.cg.status()).stale;
+    await ws.rebuild();
+    ws.write("repo/packages/lib/package.json", pkg({ version: "2.0.0", scripts: { test: "vitest" } }));
+    expect(await stale()).toBe(false);
+    for (const fields of [
+      { type: "commonjs" }, { exports: "./a.ts" }, { imports: { "#a": "./a.ts" } }, { types: "./a.ts" },
+    ]) {
+      ws.write("repo/packages/lib/package.json", pkg(fields));
+      expect(await stale(), JSON.stringify(fields)).toBe(true);
+    }
   });
 });
 
