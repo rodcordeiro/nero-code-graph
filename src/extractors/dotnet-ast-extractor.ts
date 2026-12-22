@@ -142,7 +142,9 @@ function maskLiterals(text: string): string {
 }
 
 type ClassHit = {
-  name: string; kind: string; generic: boolean; base: string | null; line: number;
+  name: string; kind: string; generic: boolean; arity: number; base: string | null; line: number;
+  /** Every type reference of the base list (generic arguments kept, `where` dropped). */
+  bases: string[];
   bodyStart: number; bodyEnd: number;
 };
 type MethodHit = {
@@ -153,6 +155,8 @@ type MethodHit = {
   parameters: string;
   modifiers: string[];
   generic: boolean;
+  /** Interface named in an explicit implementation (`void IFoo.M()`). */
+  explicitInterface?: string;
   bodyStart: number;
   bodyEnd: number;
 };
@@ -180,6 +184,78 @@ function matching(text: string, openIdx: number, open = "{", close = "}"): numbe
   return -1;
 }
 
+/** Number of top-level comma-separated items inside a generic argument/parameter list. */
+function genericArity(list: string): number {
+  let depth = 0;
+  let count = 1;
+  for (const c of list) {
+    if ("<([".includes(c)) depth++;
+    else if (">)]".includes(c)) depth--;
+    else if (c === "," && depth === 0) count++;
+  }
+  return count;
+}
+
+/** Index key of a type: qualified name, plus `` `arity`` for generic declarations. */
+function typeKey(name: string, arity: number): string {
+  return arity ? `${name}\`${arity}` : name;
+}
+
+/** Match a balanced delimiter scanning backwards from its closing character. */
+function matchingBack(text: string, closeIdx: number, open: string, close: string): number {
+  let depth = 0;
+  for (let i = closeIdx; i >= 0; i--) {
+    if (text[i] === close) depth++;
+    else if (text[i] === open && --depth === 0) return i;
+  }
+  return -1;
+}
+
+/** Index of the last non-whitespace character at or before `idx`. */
+function lastNonSpace(text: string, idx: number): number {
+  while (idx >= 0 && /\s/.test(text[idx])) idx--;
+  return idx;
+}
+
+const CREATED_TYPE = /\bnew\s+((?:global::)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*(?:\s*<[^;{}()=]+>)?)\s*$/;
+
+/**
+ * Explicitly typed object creation ending at `end` (`new T(...)`, `new T { }`,
+ * `new T(...) { }`, `new T<U>()`, any of them in parentheses). Implicit `new(...)`
+ * and any other expression yield null. Works on masked source.
+ */
+function createdTypeBefore(text: string, end: number, depth = 0): { type: string; start: number } | null {
+  if (depth > 4 || end < 0) return null;
+  let close = end;
+  if (text[close] === ")") {
+    const open = matchingBack(text, close, "(", ")");
+    if (open < 0) return null;
+    const innerEnd = lastNonSpace(text, close - 1);
+    const inner = createdTypeBefore(text, innerEnd, depth + 1);
+    let innerStart = open + 1;
+    while (innerStart < close && /\s/.test(text[innerStart])) innerStart++;
+    // `(new T())` is a parenthesized creation; `F(new T())` is a call returning something else.
+    const before = text[lastNonSpace(text, open - 1)] ?? "";
+    if (inner && inner.start === innerStart && !/[\w>)\]]/.test(before)) return inner;
+    const header = text.slice(Math.max(0, open - 200), open);
+    const hit = header.match(CREATED_TYPE);
+    return hit ? { type: hit[1].replace(/\s+/g, ""), start: open - header.length + hit.index! } : null;
+  }
+  if (text[close] !== "}") return null;
+  const open = matchingBack(text, close, "{", "}");
+  if (open < 0) return null;
+  close = lastNonSpace(text, open - 1);
+  let head = close + 1;
+  if (text[close] === ")") {
+    const args = matchingBack(text, close, "(", ")");
+    if (args < 0) return null;
+    head = args;
+  }
+  const header = text.slice(Math.max(0, head - 200), head);
+  const hit = header.match(CREATED_TYPE);
+  return hit ? { type: hit[1].replace(/\s+/g, ""), start: head - header.length + hit.index! } : null;
+}
+
 /** Brace depth before each character; declarations must be immediate class members. */
 function depths(text: string): number[] {
   const out: number[] = [];
@@ -203,6 +279,55 @@ function extractUsings(masked: string): string[] {
   return [...masked.matchAll(new RegExp(USING_RE.source, "g"))].map(m => m[1]);
 }
 
+/** Split at top-level commas, respecting generic, call and index brackets. */
+function splitTopLevel(list: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < list.length; i++) {
+    const c = list[i];
+    if ("<([".includes(c)) depth++;
+    else if (">)]".includes(c)) depth--;
+    else if (c === "," && depth === 0) {
+      parts.push(list.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(list.slice(start));
+  return parts.map(part => part.trim()).filter(Boolean);
+}
+
+/**
+ * Full base list of a declaration header (text between the name and `{`): skips type
+ * parameters and a primary constructor, drops `where` clauses and constructor arguments.
+ */
+function baseList(header: string): string[] {
+  let rest = header.trim();
+  if (rest.startsWith("<")) {
+    const end = matching(rest, 0, "<", ">");
+    if (end < 0) return [];
+    rest = rest.slice(end + 1).trim();
+  }
+  if (rest.startsWith("(")) {
+    const end = matching(rest, 0, "(", ")");
+    if (end < 0) return [];
+    rest = rest.slice(end + 1).trim();
+  }
+  if (!rest.startsWith(":")) return [];
+  rest = rest.slice(1);
+  let depth = 0;
+  for (let i = 0; i < rest.length; i++) {
+    if ("<([".includes(rest[i])) depth++;
+    else if (">)]".includes(rest[i])) depth--;
+    else if (depth === 0 && /\bwhere\b/.test(rest.slice(i, i + 6)) && (i === 0 || /\s/.test(rest[i - 1]))) {
+      rest = rest.slice(0, i);
+      break;
+    }
+  }
+  // `Base(args)` in a primary-constructor base list keeps only the type reference.
+  return splitTopLevel(rest).map(reference => reference.replace(/\s*\([\s\S]*\)$/, "").replace(/\s+/g, ""));
+}
+
 /** Locate type bodies without interpreting literals or comments. */
 function extractClasses(masked: string): ClassHit[] {
   const hits: ClassHit[] = [];
@@ -215,7 +340,9 @@ function extractClasses(masked: string): ClassHit[] {
     if (bodyEnd < 0) continue;
     const header = masked.slice(m.index + m[0].length, bodyStart).trim();
     const reference = header.match(/^:\s*((?:global::)?[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*)\s*(?=,|$)/)?.[1];
+    const typeParameters = header.startsWith("<") ? header.slice(1, matching(header, 0, "<", ">")) : "";
     hits.push({ name: m[2], kind: m[1].replace(/\s+/g, " "), generic: header.startsWith("<"),
+      arity: typeParameters ? genericArity(typeParameters) : 0, bases: baseList(header),
       base: reference ?? (header ? "" : null), line: lineAt(masked, m.index), bodyStart, bodyEnd });
   }
   return hits;
@@ -225,12 +352,13 @@ function extractClasses(masked: string): ClassHit[] {
 function extractMethods(masked: string, classes: ClassHit[]): MethodHit[] {
   const methods: MethodHit[] = [];
   const depth = depths(masked);
-  const re = new RegExp(String.raw`\b(${MODIFIERS})(${TYPE})\s+([A-Za-z_]\w*)\s*(<[^;{}()]+>)?\s*\(`, "g");
+  const re = new RegExp(String.raw`\b(${MODIFIERS})(${TYPE})\s+((?:global::)?(?:[A-Za-z_]\w*(?:\s*<[^;{}()=]+>)?\s*\.\s*)*)([A-Za-z_]\w*)\s*(<[^;{}()]+>)?\s*\(`, "g");
   for (const m of masked.matchAll(re)) {
     const owner = classes.filter(c => m.index > c.bodyStart && m.index < c.bodyEnd)
       .sort((a, b) => b.bodyStart - a.bodyStart)[0];
     if (!owner || depth[m.index] !== depth[owner.bodyStart] + 1) continue;
-    const name = m[3];
+    const name = m[4];
+    const explicitInterface = m[3] ? m[3].replace(/\s+/g, "").replace(/\.$/, "") : undefined;
     if (name === owner.name || NON_METHODS.has(name) || NON_METHODS.has(m[2])) continue;
     const paramStart = m.index + m[0].lastIndexOf("(");
     const paramEnd = matching(masked, paramStart, "(", ")");
@@ -244,8 +372,8 @@ function extractMethods(masked: string, classes: ClassHit[]): MethodHit[] {
       end = masked.indexOf(";", start);
     } else if (masked[start] === ";") end = start;
     if (end < 0 || end > owner.bodyEnd) continue;
-    methods.push({ name, line: lineAt(masked, m.index), owner,
-      modifiers: m[1].trim().split(/\s+/), generic: Boolean(m[4]),
+    methods.push({ name, line: lineAt(masked, m.index), owner, explicitInterface,
+      modifiers: m[1].trim().split(/\s+/), generic: Boolean(m[5]),
       returnType: m[2].replace(/\s+/g, ""), parameters: masked.slice(paramStart + 1, paramEnd),
       bodyStart: start, bodyEnd: end });
   }
@@ -279,7 +407,7 @@ function indexHierarchy(sources: Source[]) {
     for (const owner of source.classes) {
       if (source.classes.some(other => other.bodyStart < owner.bodyStart && owner.bodyEnd < other.bodyEnd)) continue;
       topLevel.add(owner);
-      if (!owner.generic) add(types, qualifiedName(source, owner), { source, owner });
+      add(types, typeKey(qualifiedName(source, owner), owner.arity), { source, owner });
       const body = source.text.slice(owner.bodyStart + 1, owner.bodyEnd);
       const depth = depths(body);
       const names = new Map<string, boolean>();
@@ -300,9 +428,12 @@ function indexHierarchy(sources: Source[]) {
   const lookup = ({ source, owner }: Owner, reference: string): Owner | undefined => {
     const context = contexts.get(source)!;
     if (context.unsupported || !topLevel.has(owner)) return undefined;
-    if (!TYPE_NAME.test(reference)) return undefined;
-    const absolute = reference.startsWith("global::");
-    const name = reference.replace(/^global::/, "");
+    const generic = reference.match(/^([^<]+?)\s*<(.*)>$/);
+    const bare = generic ? generic[1] : reference;
+    if (!TYPE_NAME.test(bare)) return undefined;
+    const arity = generic ? genericArity(generic[2]) : 0;
+    const absolute = bare.startsWith("global::");
+    const name = typeKey(bare.replace(/^global::/, ""), arity);
     const namespaces = source.namespace?.split(".") ?? [];
     if (!absolute && context.aliases) return undefined;
     const scopes = absolute ? [[name]] : [
@@ -326,6 +457,103 @@ function indexHierarchy(sources: Source[]) {
     return hit && ["class", "record", "record class"].includes(hit.owner.kind) ? hit : undefined;
   };
   return { baseOf, lookup, methods, blockers };
+}
+
+const CLASS_KINDS = new Set(["class"]);
+const RECORD_KINDS = new Set(["record", "record class"]);
+
+/** Parameter count used to match an interface member with its implementation (C# requires equal lists). */
+function parameterCount(method: MethodHit): number {
+  return method.parameters.trim() ? splitTopLevel(method.parameters).length : 0;
+}
+
+/**
+ * Publish the verified type hierarchy and the candidate interface → implementation links.
+ * - `inherits` / `implements`: `EXTRACTED` when the base reference resolves to a single local
+ *   type (`AMBIGUOUS` if a v1 class id collapses); unresolved or external bases emit nothing.
+ * - `dispatches`: always `INFERRED` (ADR-0002) — one per local implementation of each interface
+ *   method, found on the implementer or up its local base-class chain; explicit implementations count.
+ */
+function emitTypeRelations(
+  sources: Source[],
+  hierarchy: ReturnType<typeof indexHierarchy>,
+  classId: (source: Source, cls: ClassHit) => string,
+  methodId: (source: Source, method: MethodHit) => string,
+  addEdge: (edge: GraphEdge) => void,
+): void {
+  const classIdCounts = new Map<string, number>();
+  for (const source of sources) for (const cls of source.classes) {
+    const id = classId(source, cls);
+    classIdCounts.set(id, (classIdCounts.get(id) ?? 0) + 1);
+  }
+  const relations = new Map<ClassHit, { target: Owner; kind: "inherits" | "implements" }[]>();
+  for (const source of sources) for (const cls of source.classes) {
+    const resolved: { target: Owner; kind: "inherits" | "implements" }[] = [];
+    for (const reference of cls.bases) {
+      const target = hierarchy.lookup({ source, owner: cls }, reference);
+      if (!target || target.owner === cls) continue;
+      let kind: "inherits" | "implements" | null = null;
+      if (target.owner.kind === "interface") kind = cls.kind === "interface" ? "inherits" : "implements";
+      else if ((CLASS_KINDS.has(cls.kind) && CLASS_KINDS.has(target.owner.kind)) ||
+        (RECORD_KINDS.has(cls.kind) && RECORD_KINDS.has(target.owner.kind))) kind = "inherits";
+      if (!kind) continue;
+      resolved.push({ target, kind });
+      const from = classId(source, cls);
+      const to = classId(target.source, target.owner);
+      addEdge({ from, to, kind,
+        provenance: classIdCounts.get(from) === 1 && classIdCounts.get(to) === 1 ? "EXTRACTED" : "AMBIGUOUS",
+        evidence: { file: source.path, line: cls.line } });
+    }
+    relations.set(cls, resolved);
+  }
+  const ancestors = (cls: ClassHit): Set<ClassHit> => {
+    const seen = new Set<ClassHit>();
+    const queue = [cls];
+    while (queue.length) {
+      for (const { target } of relations.get(queue.shift()!) ?? []) {
+        if (seen.has(target.owner) || target.owner === cls) continue;
+        seen.add(target.owner);
+        queue.push(target.owner);
+      }
+    }
+    return seen;
+  };
+  const baseClass = (cls: ClassHit) => relations.get(cls)?.find(r => r.kind === "inherits" && r.target.owner.kind !== "interface")?.target;
+  const emitted = new Set<string>();
+  const implementers = sources.flatMap(source => source.classes.filter(cls => cls.kind !== "interface")
+    .map(owner => ({ source, owner, ancestors: ancestors(owner) })));
+  for (const source of sources) for (const port of source.classes) {
+    if (port.kind !== "interface") continue;
+    const members = source.methods.filter(m => m.owner === port && !m.explicitInterface);
+    if (!members.length) continue;
+    for (const implementer of implementers) {
+      if (!implementer.ancestors.has(port)) continue;
+      for (const member of members) {
+        const seen = new Set<ClassHit>();
+        let level: Owner | undefined = implementer;
+        while (level && !seen.has(level.owner)) {
+          seen.add(level.owner);
+          const current: Owner = level;
+          const found = current.source.methods.filter(m => m.owner === current.owner && m.name === member.name &&
+            !m.modifiers.includes("static") && m.generic === member.generic &&
+            parameterCount(m) === parameterCount(member) &&
+            (m.explicitInterface
+              ? hierarchy.lookup(current, m.explicitInterface)?.owner === port
+              : m.modifiers.includes("public")));
+          for (const target of found) {
+            const from = methodId(source, member);
+            const to = methodId(current.source, target);
+            if (emitted.has(`${from}|${to}`)) continue;
+            emitted.add(`${from}|${to}`);
+            addEdge({ from, to, kind: "dispatches", provenance: "INFERRED",
+              evidence: { file: implementer.source.path, line: implementer.owner.line } });
+          }
+          if (found.length) break;
+          level = baseClass(current.owner);
+        }
+      }
+    }
+  }
 }
 
 /** Qualified name of a supported top-level declaration. */
@@ -459,7 +687,7 @@ function nestedBindings(body: string, bodyStart: number): Binding[] {
  */
 export class DotnetAstExtractor implements Extractor {
   readonly id = "dotnet-ast";
-  readonly version = "0.1.2";
+  readonly version = "0.2.0";
 
   constructor(private readonly options: DotnetAstExtractorOptions) {}
 
@@ -509,6 +737,7 @@ export class DotnetAstExtractor implements Extractor {
       }
     }
     const hierarchy = indexHierarchy(sources);
+    emitTypeRelations(sources, hierarchy, classId, methodId, addEdge);
     // Multiple declarations can share a v1 ID (overloads / classes in one file).
     // Never use that lossy ID as proof of a unique declaration.
     const idCounts = new Map<string, number>();
@@ -599,6 +828,22 @@ export class DotnetAstExtractor implements Extractor {
           return { targets: owners.length ? targets : all,
             certain: (declared !== null || staticReceiver) && owners.length === 1 && targets.length === 1 };
         };
+        /**
+         * Receiver given by an explicit creation expression. The type resolves through the
+         * hierarchy lookup; an unverifiable local homonym stays ambiguous and an external
+         * type yields no edge (never a local method merely sharing the member name).
+         */
+        const resolveCreated = (type: string, name: string): CallResolution => {
+          const verified = hierarchy.lookup({ source, owner: caller.owner }, type);
+          const bare = type.replace(/\s*<.*$/, "").replace(/^global::/, "");
+          const arity = type.includes("<") ? genericArity(type.slice(type.indexOf("<") + 1, -1)) : 0;
+          const owners = verified ? [verified] : accessible.flatMap(s => s.classes.filter(c =>
+            c.arity === arity && (bare.includes(".") ? qualifiedName(s, c) === bare : c.name === bare),
+          ).map(owner => ({ source: s, owner })));
+          const targets = owners.filter(o => o.owner.kind !== "interface").flatMap(o =>
+            o.source.methods.filter(m => m.owner === o.owner && m.name === name).map(method => ({ source: o.source, method })));
+          return { targets, certain: Boolean(verified) && targets.length === 1 };
+        };
         const argumentTypes = (masked: string, raw: string, offset: number, depth: number): (string | null)[] | null => {
           if (/[()[\]{}<>:]/.test(masked)) return null;
           if (!raw.trim()) return [];
@@ -648,15 +893,23 @@ export class DotnetAstExtractor implements Extractor {
           const offset = caller.bodyStart + call.index;
           // Do not treat a local-function declaration or constructor as an invocation.
           const prefix = body.slice(Math.max(0, call.index - 40), call.index);
-          if (/\bnew\s*$/.test(prefix) || /(?:\.|::)\s*$/.test(prefix)) continue;
+          if (/\bnew\s*$/.test(prefix)) continue;
+          // `new T(...).M()`: the created object is a typed receiver; other member chains stay unsupported.
+          let created: { type: string; start: number } | null = null;
+          if (/(?:\.|::)\s*$/.test(prefix)) {
+            const dot = lastNonSpace(text, offset - 1);
+            if (call[1] || text[dot] !== "." || text[dot - 1] === "?" || text[dot - 1] === ":") continue;
+            created = createdTypeBefore(text, lastNonSpace(text, dot - 1));
+            if (!created || created.start < caller.bodyStart) continue;
+          }
           const open = offset + call[0].lastIndexOf("(");
           const close = matching(text, open, "(", ")");
           if (close < 0) continue;
           const after = text.slice(close + 1).trimStart();
-          if (!call[1] && (after.startsWith("{") || after.startsWith("=>"))) continue;
+          if (!call[1] && !created && (after.startsWith("{") || after.startsWith("=>"))) continue;
           const args = call[1] === "base" && !/[<?]/.test(call[0])
             ? argumentTypes(text.slice(open + 1, close), source.raw.slice(open + 1, close), offset, 0) : null;
-          const resolved = resolveCall(call[1], name, offset, 0, args);
+          const resolved = created ? resolveCreated(created.type, name) : resolveCall(call[1], name, offset, 0, args);
           for (const target of resolved.targets) {
             const unique = idCounts.get(methodId(target.source, target.method)) === 1 &&
               idCounts.get(methodId(source, caller)) === 1;

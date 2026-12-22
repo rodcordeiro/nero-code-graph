@@ -84,7 +84,7 @@ function isPathInsideRoot(root: string, candidate: string): boolean {
  */
 export class TypescriptAstExtractor implements Extractor {
   readonly id = "typescript-ast";
-  readonly version = "0.1.1";
+  readonly version = "0.2.0";
 
   constructor(private readonly options: TypescriptAstExtractorOptions) {}
 
@@ -98,7 +98,11 @@ export class TypescriptAstExtractor implements Extractor {
   }): Promise<GraphDocument> {
     const root = resolve(this.options.boundRoot);
     const files = listTsFiles(root);
-    const nodes: GraphNode[] = [];
+    // One node per id: colliding v1 ids (homonyms across classes in a file) share a node.
+    const nodeMap = new Map<string, GraphNode>();
+    const addNode = (node: GraphNode) => {
+      if (!nodeMap.has(node.id)) nodeMap.set(node.id, node);
+    };
     const edges: GraphEdge[] = [];
     const methodByFile = new Map<string, Set<string>>();
     const importsByFile = new Map<string, string[]>();
@@ -133,7 +137,7 @@ export class TypescriptAstExtractor implements Extractor {
         relativePath: fileRel,
         symbol: fileRel.split("/").pop()!,
       });
-      nodes.push({
+      addNode({
         id: fileId,
         kind: "file",
         name: fileRel.split("/").pop()!,
@@ -177,7 +181,7 @@ export class TypescriptAstExtractor implements Extractor {
             relativePath: fileRel,
             symbol: className,
           });
-          nodes.push({
+          addNode({
             id: classId,
             kind: "class",
             name: className,
@@ -198,46 +202,45 @@ export class TypescriptAstExtractor implements Extractor {
             },
           });
 
+          // Overload signatures + implementation are one declaration: group by name
+          // and anchor on the implementation (or the first signature when bodiless).
+          const overloads = new Map<string, ts.MethodDeclaration[]>();
           for (const member of node.members) {
             if (
               ts.isMethodDeclaration(member) &&
               member.name &&
               ts.isIdentifier(member.name)
             ) {
-              const methodName = member.name.text;
-              methods.add(methodName);
-              const methodId = makeNodeId({
-                kind: "method",
-                relativePath: fileRel,
-                symbol: methodName,
-              });
-              methodIds.set(member, methodId);
-              declarationCounts.set(methodId, (declarationCounts.get(methodId) ?? 0) + 1);
-              nodes.push({
-                id: methodId,
-                kind: "method",
-                name: methodName,
-                location: {
-                  file: fileRel,
-                  line:
-                    sf.getLineAndCharacterOfPosition(member.getStart(sf)).line +
-                    1,
-                },
-                language: "typescript",
-              });
-              edges.push({
-                from: classId,
-                to: methodId,
-                kind: "method",
-                provenance: "EXTRACTED",
-                evidence: {
-                  file: fileRel,
-                  line:
-                    sf.getLineAndCharacterOfPosition(member.getStart(sf)).line +
-                    1,
-                },
-              });
+              const group = overloads.get(member.name.text) ?? [];
+              group.push(member);
+              overloads.set(member.name.text, group);
             }
+          }
+          for (const [methodName, group] of overloads) {
+            methods.add(methodName);
+            const methodId = makeNodeId({
+              kind: "method",
+              relativePath: fileRel,
+              symbol: methodName,
+            });
+            for (const declaration of group) methodIds.set(declaration, methodId);
+            declarationCounts.set(methodId, (declarationCounts.get(methodId) ?? 0) + 1);
+            const anchor = group.find((declaration) => declaration.body) ?? group[0];
+            const line = sf.getLineAndCharacterOfPosition(anchor.getStart(sf)).line + 1;
+            addNode({
+              id: methodId,
+              kind: "method",
+              name: methodName,
+              location: { file: fileRel, line },
+              language: "typescript",
+            });
+            edges.push({
+              from: classId,
+              to: methodId,
+              kind: "method",
+              provenance: "EXTRACTED",
+              evidence: { file: fileRel, line },
+            });
           }
         }
 
@@ -317,6 +320,7 @@ export class TypescriptAstExtractor implements Extractor {
       visit(sf);
     }
 
+    const nodes = [...nodeMap.values()];
     return {
       schemaVersion: GRAPH_SCHEMA_VERSION,
       target: { repoKey: input.repoKey, rootLabel: input.rootLabel },

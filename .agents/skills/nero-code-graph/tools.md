@@ -42,7 +42,7 @@ responses are now paginated even when `limit` is omitted.
 ### Neighbors filters
 
 - `direction`: `outgoing` \| `incoming` \| `both`
-- `relationFilter`: `imports` \| `imports_from` \| `calls` \| `contains` \| `method`
+- `relationFilter`: `imports` \| `imports_from` \| `calls` \| `contains` \| `method` \| `inherits` \| `implements` \| `dispatches`
 - `provenanceFilter`: `EXTRACTED` \| `INFERRED` \| `AMBIGUOUS`
 
 ### Typical who-calls
@@ -67,10 +67,22 @@ does not aggregate the calls of its methods. First get the class's outgoing
 `method` edges, then query the resulting method IDs with the `calls` filter.
 Class neighbors without that filter can include these structural membership edges.
 
+### Hierarchy and interface dispatch (C#)
+
+- `inherits` (heir → base, interface → extended interface) and `implements`
+  (class → interface) are `EXTRACTED` when the base resolves to one local type.
+- `dispatches` goes from an interface method to each local implementation and is
+  always `INFERRED`: the DI container's choice is not known. To find the adapters
+  behind a port: `cg_get_neighbors({ nodeId: <interface method>, direction: "outgoing",
+  relationFilter: ["dispatches"] })`. `cg_shortest_path` crosses `dispatches`, so a
+  path from a handler to a concrete repository can contain an inferred hop. Report
+  it as a candidate, not as proof of what runs.
+- `provenanceFilter: ["EXTRACTED"]` drops every `dispatches` link.
+
 ### Extractor resolution limits and upgrades
 
-Rebuild artifacts created by extractor version `0.1.0` after upgrading to
-`0.1.1`. Extractor ID/version drift marks the artifact stale even when the
+Rebuild artifacts created by older extractor versions (current: `dotnet-ast`
+0.2.0, `typescript-ast` 0.2.0). Extractor ID/version drift marks the artifact stale even when the
 consumer's source fingerprint is unchanged. Strict freshness refuses it until
 rebuild (unless `allowStale` is explicitly requested).
 
@@ -78,16 +90,18 @@ rebuild (unless `allowStale` is explicitly requested).
   abstract and expression-bodied members. Lambdas, delegates and local functions
   do not become method nodes; their calls belong to the containing method.
 - C#: supported receiver sources include declared fields/parameters/locals,
-  `var x = new T()`, `GetRequiredService<T>()` and known method return types.
+  `var x = new T()`, `new T(...).M()` directly on the created object,
+  `GetRequiredService<T>()` and known method return types.
   `Task<T>` / `ValueTask<T>` returns unwrap only when the initializer uses `await`.
-  Interfaces are explicit destinations; implementation dispatch is not inferred
-  from DI configuration. Namespace expansion produces `INFERRED` file imports.
-- C#: this remains a lightweight structural scan, not Roslyn. Aliases, inheritance,
+  Interfaces are explicit destinations; implementations are reachable only through
+  `INFERRED` `dispatches`, never from DI configuration. Namespace expansion produces `INFERRED` file imports.
+- C#: this remains a lightweight structural scan, not Roslyn. Aliases, nested or multi-file `partial` hierarchies,
   extension methods, complex expression chains and multiple namespaces per file
   do not have full semantic resolution. Unresolved receiver calls produce
   `AMBIGUOUS` reachable candidates or are omitted. Canonical v1 IDs still collapse
   same-name methods within a file; such destination collisions stay ambiguous.
-- TypeScript: compiler-resolved indexed methods can be confirmed; unresolved
+- TypeScript: an overloaded method (signatures + implementation) is one node.
+  Compiler-resolved indexed methods can be confirmed; unresolved
   receivers use ambiguous import-reachable candidates. Compiler options are
   conservative defaults; consumer tsconfig aliases are not loaded.
 - PHP: simple typed properties and explicit static class receivers can resolve;

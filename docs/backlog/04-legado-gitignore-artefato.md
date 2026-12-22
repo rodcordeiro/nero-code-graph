@@ -10,4 +10,4 @@ Origem: acompanhamentos da triagem de confiabilidade (2026-11-12). A mudança é
 
 - [ ] O time do Legado decidiu: ignorar o artefato (padrão) ou versioná-lo.
 - [ ] Se ignorar: `.nero-code-graph/` está no `.gitignore` do Legado, e `git status` fica limpo depois de `cg_generate_graph`.
-- [ ] Se versionar: adotar a regra de fim de linha no `.gitattributes` para o arquivo do grafo, prevista na seção de documentação da spec [dotnet-abstracoes-e-chamadas-indiretas](../specs/dotnet-abstracoes-e-chamadas-indiretas.md). Ela ainda não está no README do pack.
+- [ ] Se versionar: adotar a regra de fim de linha no `.gitattributes` para o arquivo do grafo, já documentada no README do pack (seção "Artefato no checkout analisado"), que também traz a linha do `.gitignore` para o caso padrão.

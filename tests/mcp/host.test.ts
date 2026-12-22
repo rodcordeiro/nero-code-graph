@@ -8,7 +8,8 @@ import {
 } from "../../src/codegraph/index.js";
 import { DotnetAstExtractor } from "../../src/extractors/dotnet-ast-extractor.js";
 import { PhpAstExtractor } from "../../src/extractors/php-ast-extractor.js";
-import { CodeGraphMcpHost } from "../../src/mcp/host.js";
+import { z } from "zod";
+import { CodeGraphMcpHost, neighborsSchema } from "../../src/mcp/host.js";
 
 const goldenPath = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -47,6 +48,12 @@ describe("MCP host cg_* tools", () => {
       "cg_get_neighbors",
       "cg_shortest_path",
     ]);
+  });
+
+  it("accepts hierarchy and dispatch relations in relationFilter", () => {
+    const schema = z.object(neighborsSchema);
+    expect(schema.safeParse({ nodeId: "x", relationFilter: ["inherits", "implements", "dispatches"] }).success).toBe(true);
+    expect(schema.safeParse({ nodeId: "x", relationFilter: ["overrides"] }).success).toBe(false);
   });
 
   it("refuses generate when mutations disabled", async () => {
@@ -119,12 +126,12 @@ describe("MCP host cg_* tools", () => {
     expect(gen.isError).toBeUndefined();
     const genBody = JSON.parse(gen.content[0].text);
     expect(genBody.extractorId).toBe("dotnet-ast");
-    expect(genBody.extractorVersion).toBe("0.1.2");
+    expect(genBody.extractorVersion).toBe("0.2.0");
     expect(genBody.nodeCount).toBeGreaterThan(0);
 
     const status = await h.cg_graph_status();
     const statusBody = JSON.parse(status.content[0].text);
     expect(statusBody.extractorId).toBe("dotnet-ast");
-    expect(statusBody.extractorVersion).toBe("0.1.2");
+    expect(statusBody.extractorVersion).toBe("0.2.0");
   });
 });

@@ -27,7 +27,7 @@ Override de linguagem: `NCG_EXTRACTOR=fixture|typescript|php|dotnet`. Sem overri
 ## Escopo
 
 - Nós: file / class / method  
-- Arestas: imports e calls **import-reachable**  
+- Arestas: imports e calls **import-reachable**; no .NET também `inherits`, `implements` e `dispatches` (interface → implementação, sempre `INFERRED`, [ADR-0002](docs/ADRs/0002-ligacoes-candidatas-entre-abstracoes.md))  
 - Proveniência: `EXTRACTED` / `INFERRED` / `AMBIGUOUS`
 - Perguntas estruturais → `cg_*`; ops/decisões → Nero Knowledge (`nero_*`)
 
@@ -37,9 +37,27 @@ como stale. Candidatos `AMBIGUOUS` não são callers confirmados; imports C#
 expandidos por namespace são `INFERRED`. Limites por linguagem e navegação
 classe → método → chamadas estão em [tools.md](.agents/skills/nero-code-graph/tools.md).
 
+`dotnet-ast` 0.2.0 e `typescript-ast` 0.2.0 mudam o documento (hierarquia C#,
+`new T().M()`, sobrecarga TypeScript como nó único): artefatos anteriores aparecem
+stale até o `cg_generate_graph`.
+
 `cg_query_graph` retorna páginas de até 25 nós e 25 arestas por padrão
 (`limit`: 1–100). Use `payload.page.nextCursor` com a mesma pergunta para
 continuar; a primeira página pode ser incompleta.
+
+## Artefato no checkout analisado
+
+O padrão é **não versionar** o artefato (Q8): acrescente ao `.gitignore` do checkout analisado
+
+```gitignore
+.nero-code-graph/
+```
+
+Se o time decidir versioná-lo, fixe o fim de linha do arquivo do grafo no `.gitattributes`, para evitar avisos de CRLF e diffs espúrios entre Windows e Linux:
+
+```gitattributes
+.nero-code-graph/** text eol=lf
+```
 
 ## Documentação
 

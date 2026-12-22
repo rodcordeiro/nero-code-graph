@@ -9,7 +9,13 @@ export type EdgeKind =
   | "imports_from"
   | "calls"
   | "contains"
-  | "method";
+  | "method"
+  /** Heir → local base class, or interface → extended local interface. */
+  | "inherits"
+  /** Class → local interface in its base list. */
+  | "implements"
+  /** Delivery point → code chosen elsewhere (DI, mediator, callback). Never `EXTRACTED` (ADR-0002). */
+  | "dispatches";
 
 export type Provenance = "EXTRACTED" | "INFERRED" | "AMBIGUOUS";
 

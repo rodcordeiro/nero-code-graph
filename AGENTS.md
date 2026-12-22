@@ -17,7 +17,7 @@ Pack **nero-core** (domínio `mcp`): MCP de code-graph estrutural — gera, gere
 | Estrutura / runtime / contratos / segurança | `.agents/references/` |
 | Roteamento Nero vs code-graph vs FS | `.agents/references/routing.md` |
 | Guideline domínio MCP | `$nero` → `references/guidelines/mcp-guidelines.md` |
-| Specs com status / ADRs | `docs/specs/` / `docs/ADRs/` |
+| Specs com status e ordem de implantação / ADRs | `docs/specs/README.md` (prefixo `NNN.` = prioridade) / `docs/ADRs/` |
 | **Como testar (L0–L4)** | `.agents/references/runtime.md` |
 | Decisões de produto fechadas (Q1–Q13) | `.agents/references/domain.md` |
 | Backlog | GitHub Issues — `docs/backlog/README.md` |

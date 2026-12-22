@@ -48,6 +48,8 @@ This pack builds a **code graph** from a project checkout. Agents use the MCP to
 | Term | Meaning |
 | --- | --- |
 | **Base list** | Every type reference after `:` in a declaration, generics included, `where` excluded. |
+| **Explicit interface implementation** | `void IFoo.M()`: counts as the implementation of `IFoo.M` only. |
+| **Creation receiver** | `new T(...)` (with initializer, parentheses or generic arguments) used directly as receiver: typed as `T`. Implicit `new(...)` is not. |
 | **Explicit base call** | `base.M(...)`: resolved inside the verified local class hierarchy only. |
 | **Request handler** | Local type whose base list has the request as first generic argument and that declares `Handle`. |
 | **Method group** | A method named without an argument list and passed as a value (argument or `+=`). _Avoid_: delegate, function pointer. |

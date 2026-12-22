@@ -24,6 +24,34 @@ async function graph(files: Record<string, string>) {
 }
 
 describe("C# call resolution via CodeGraph", () => {
+  it("emits one calls edge per call site, never repeats one, and queries return exactly the artifact edges", async () => {
+    const store = new MemoryGraphStore();
+    const root = mkdtempSync(join(tmpdir(), "ncg-dotnet-resolution-"));
+    roots.push(root);
+    writeFileSync(join(root, "Service.cs"), "namespace Demo; public class Service { public void Enviar() {} }");
+    writeFileSync(join(root, "ServiceTests.cs"), `namespace Demo;
+public class ServiceTests {
+  public void Deve_Enviar(Service service) {
+    service.Enviar();
+    service.Enviar(); service.Enviar();
+    service.Enviar();
+  }
+}`);
+    const cg = new CodeGraph({ extractor: new DotnetAstExtractor({ boundRoot: root }), store });
+    await cg.rebuild({ repoKey: "dotnet-resolution", rootLabel: "fixture" });
+    const doc = (await store.read())!;
+    const keys = doc.edges.map(edge => JSON.stringify(edge));
+    expect(new Set(keys).size).toBe(keys.length);
+    const artifact = doc.edges.filter(edge => edge.kind === "calls" && edge.to === "method:Service.cs#Enviar");
+    // Two calls on line 5 share from/to/evidence: one edge. Distinct lines: distinct edges.
+    expect(artifact.map(edge => edge.evidence?.line)).toEqual([4, 5, 6]);
+    const neighbors = await cg.getNeighbors({ nodeId: "method:Service.cs#Enviar", direction: "both", relationFilter: ["calls"] });
+    expect("hops" in neighbors.payload && neighbors.payload.hops.length).toBe(3);
+    const query = await cg.queryGraph("Enviar", { limit: 100 });
+    if (!("hops" in query.payload)) throw new Error("missing hops");
+    expect(query.payload.hops.filter(hop => hop.kind === "calls")).toHaveLength(3);
+  });
+
   it("resolves explicit base calls only within the verified class hierarchy", async () => {
     const cg = await graph({
       "Ancestor.cs": "namespace Library; public class Ancestor { protected virtual void Run(int x) {} private void Hidden() {} }",
@@ -194,6 +222,47 @@ public class Handler {
     const calls = await cg.getNeighbors({ nodeId: "method:Handler.cs#Run", direction: "outgoing", relationFilter: ["calls"] });
     if (!("hops" in calls.payload)) throw new Error("missing hops");
     expect(calls.payload.hops.some(h => h.to === "method:Handler.cs#M" && h.provenance === "EXTRACTED")).toBe(false);
+    expect(calls.payload.hops).toContainEqual(expect.objectContaining({
+      to: "method:Other.cs#M", provenance: "EXTRACTED", evidence: { file: "Handler.cs", line: 5 } }));
+  });
+  it("resolves calls made directly on an explicitly created object as a typed receiver", async () => {
+    const cg = await graph({
+      "Mapper.cs": "namespace Demo; public class Mapper { public int Mapear(int x) { return x; } public Info P { get; set; } }",
+      "Info.cs": "namespace Demo; public class Info { public void M() {} }",
+      "Box.cs": "namespace Demo; public class Box<T> { public void Open() {} }",
+      "Lib.cs": "namespace Lib; public class Mapper { public int Mapear(int x) { return x; } }",
+      "MapperTests.cs": `namespace Demo;
+public class MapperTests {
+  [Fact]
+  public void DeveMapear() {
+    new Mapper().Mapear(1);
+    new Mapper { }.Mapear(2);
+    (new Mapper()).Mapear(3);
+    new Box<int>().Open();
+    new Mapper(
+    ).Mapear(4);
+    Mapper implicitType = new();
+    new Externo().Mapear(5);
+    new Mapper().P.M();
+    Wrap(new Mapper()).Mapear(6);
+  }
+  private void Mapear(int x) {}
+  private Externo Wrap(Mapper m) => null;
+}`,
+    });
+    const calls = await cg.getNeighbors({ nodeId: "method:MapperTests.cs#DeveMapear", direction: "outgoing", relationFilter: ["calls"] });
+    if (!("hops" in calls.payload)) throw new Error("missing hops");
+    expect(calls.payload.hops.filter(h => h.to === "method:Mapper.cs#Mapear")).toEqual([5, 6, 7, 10].map(line =>
+      expect.objectContaining({ provenance: "EXTRACTED", evidence: { file: "MapperTests.cs", line } })));
+    expect(calls.payload.hops).toContainEqual(expect.objectContaining({
+      to: "method:Box.cs#Open", provenance: "EXTRACTED", evidence: { file: "MapperTests.cs", line: 8 } }));
+    // Externo is not local: no edge to the local homonym; chains beyond the first member stay unsupported.
+    expect(calls.payload.hops.some(h => h.to === "method:MapperTests.cs#Mapear")).toBe(false);
+    expect(calls.payload.hops.some(h => h.to === "method:Lib.cs#Mapear")).toBe(false);
+    expect(calls.payload.hops.some(h => h.to === "method:Info.cs#M")).toBe(false);
+    expect(calls.payload.hops.filter(h => h.evidence?.line === 14).map(h => h.to)).toEqual(["method:MapperTests.cs#Wrap"]);
+    const path = await cg.shortestPath("method:MapperTests.cs#DeveMapear", "method:Mapper.cs#Mapear");
+    expect(path.payload).toEqual({ hops: [expect.objectContaining({ kind: "calls", provenance: "EXTRACTED" })] });
   });
   it("marks unresolved receivers and lossy overload IDs ambiguous and namespace imports inferred", async () => {
     const cg = await graph({

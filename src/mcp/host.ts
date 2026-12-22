@@ -173,7 +173,10 @@ export const neighborsSchema = {
   nodeId: z.string(),
   direction: z.enum(["outgoing", "incoming", "both"]).optional(),
   relationFilter: z
-    .array(z.enum(["imports", "imports_from", "calls", "contains", "method"]))
+    .array(z.enum([
+      "imports", "imports_from", "calls", "contains", "method",
+      "inherits", "implements", "dispatches",
+    ]))
     .optional(),
   provenanceFilter: z
     .array(z.enum(["EXTRACTED", "INFERRED", "AMBIGUOUS"]))
