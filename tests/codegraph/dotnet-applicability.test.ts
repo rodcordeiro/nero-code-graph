@@ -37,6 +37,29 @@ public class Caller {
     ]);
   });
 
+  it("counts string literal arguments in the arity, keeping a compatible homonym", async () => {
+    const cg = await graph({
+      "Writer.cs": "namespace Demo; public class Writer { public void Write(string m) {} }",
+      "Pair.cs": "namespace Demo; public class Pair { public void Write(string a, string b) {} }",
+      "Caller.cs": `namespace Demo;
+public class Caller {
+  public void Run(dynamic d) {
+    d.Write("x");
+    d.Write("a, b", @"c");
+    d.Write($"{1}");
+  }
+}`,
+    });
+    const result = await cg.getNeighbors({ nodeId: "method:Caller.cs#Run", direction: "outgoing", relationFilter: ["calls"] });
+    if (!("hops" in result.payload)) throw new Error("missing hops");
+    expect(result.payload.hops.map(hop => [hop.to, hop.evidence?.line, hop.provenance])).toEqual([
+      ["method:Writer.cs#Write", 4, "AMBIGUOUS"],
+      ["method:Pair.cs#Write", 5, "AMBIGUOUS"],
+      ["method:Writer.cs#Write", 6, "AMBIGUOUS"],
+    ]);
+    expect((await unresolved(cg))?.discardedIncompatible).toBe(0);
+  });
+
   it("drops non-generic homonyms for a call with explicit generic arguments", async () => {
     const cg = await graph({
       "Plain.cs": "namespace Demo; public class Plain { public object Get() { return null; } }",

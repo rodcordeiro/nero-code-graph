@@ -612,8 +612,12 @@ function indexRequestHandlers(sources: Source[], hierarchy: ReturnType<typeof in
   return handlers;
 }
 
-/** Absolute [start, end) ranges of the top-level arguments between `open` and `close` parentheses. */
-function argumentRanges(text: string, open: number, close: number): [number, number][] {
+/**
+ * Absolute [start, end) ranges of the top-level arguments between `open` and `close` parentheses,
+ * on masked source. A span is dropped only when it is empty in
+ * the original `raw` source too (`M()`): a masked string literal is blank but still an argument.
+ */
+function argumentRanges(text: string, open: number, close: number, raw: string): [number, number][] {
   const ranges: [number, number][] = [];
   let depth = 0;
   let start = open + 1;
@@ -629,7 +633,7 @@ function argumentRanges(text: string, open: number, close: number): [number, num
     }
   }
   ranges.push([start, close]);
-  return ranges.filter(([s, e]) => text.slice(s, e).trim());
+  return ranges.filter(([s, e]) => raw.slice(s, e).trim());
 }
 
 /** Qualified name of a supported top-level declaration. */
@@ -1002,6 +1006,8 @@ export class DotnetAstExtractor implements Extractor {
             const value = part.trim();
             const literal = raw.slice(start, start + part.length).trim();
             start += part.length + 1;
+            // An interpolated string keeps its hole code after masking (`$"{1}"` → `1`): type it from the raw source.
+            if (/^(?:\$+@?|@\$+)"/.test(literal)) return "string";
             if (/^(?:true|false)$/.test(value)) return "bool";
             if (/^\d{1,9}$/.test(value)) return "int";
             if (/^\d{1,18}[lL]$/.test(value)) return "long";
@@ -1042,7 +1048,7 @@ export class DotnetAstExtractor implements Extractor {
          */
         const emitRequestDispatches = (open: number, close: number, offset: number) => {
           if (!requestHandlers.size) return;
-          for (const [start, end] of argumentRanges(text, open, close)) {
+          for (const [start, end] of argumentRanges(text, open, close, source.raw)) {
             // Masked literals leave blank ranges, so "first" is read on the raw source.
             const firstArgument = !source.raw.slice(open + 1, start).trim();
             const value = text.slice(start, end).trim();
@@ -1099,7 +1105,7 @@ export class DotnetAstExtractor implements Extractor {
           const prefix = body.slice(Math.max(0, call.index - 40), call.index);
           const open = offset + call[0].lastIndexOf("(");
           const close = matching(text, open, "(", ")");
-          if (close > open) for (const [start, end] of argumentRanges(text, open, close)) {
+          if (close > open) for (const [start, end] of argumentRanges(text, open, close, source.raw)) {
             emitMethodGroup(text.slice(start, end), start + text.slice(start, end).search(/\S/));
           }
           if (/\bnew\s*$/.test(prefix)) continue;
@@ -1129,7 +1135,7 @@ export class DotnetAstExtractor implements Extractor {
           const homonyms = resolved.targets.length;
           if (resolved.unresolved) {
             // Spec 002 (stories 42-44): name-only homonyms must fit the call's arity and generic arguments.
-            const count = argumentRanges(text, open, close).length;
+            const count = argumentRanges(text, open, close, source.raw).length;
             const explicitGenerics = /<[^;{}()]+>\s*\($/.test(call[0]);
             const types = argumentTypes(text.slice(open + 1, close), source.raw.slice(open + 1, close), offset, 0);
             resolved.targets = resolved.targets.filter(target => {
