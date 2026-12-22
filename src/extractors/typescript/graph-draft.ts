@@ -1,4 +1,4 @@
-import type ts from "typescript";
+import ts from "typescript";
 import type { GraphEdge, GraphNode } from "../../contracts/types.js";
 
 /** One TS source of the checkout being extracted. */
@@ -24,9 +24,12 @@ export function lineOf(unit: SourceUnit, node: ts.Node): number {
 export class GraphDraft {
   readonly edges: GraphEdge[] = [];
   private readonly nodesById = new Map<string, GraphNode>();
+  private readonly classCounts = new Map<string, number>();
   private readonly methodIds = new Map<ts.Node, string>();
-  private readonly declarationCounts = new Map<string, number>();
-  private readonly methodsByFile = new Map<string, Map<string, string>>();
+  /** Method id → its logical declarations; more than one means a collapsed id. */
+  private readonly methodGroups = new Map<string, (readonly ts.Declaration[])[]>();
+  private readonly ownerIds = new Map<string, string>();
+  private readonly membersByFile = new Map<string, Map<string, string>>();
 
   get nodes(): GraphNode[] {
     return [...this.nodesById.values()];
@@ -37,18 +40,29 @@ export class GraphDraft {
     if (!this.nodesById.has(node.id)) this.nodesById.set(node.id, node);
   }
 
+  /** Adds the `class` node of ONE declaration; the same id again (merging, homonyms) marks it as collapsed. */
+  addClass(node: GraphNode): void {
+    this.addNode(node);
+    this.classCounts.set(node.id, (this.classCounts.get(node.id) ?? 0) + 1);
+  }
+
   /**
    * Adds a `method` node and indexes what declares it.
    *
    * @param declarations every AST node of ONE logical declaration (overload signatures and
    * implementation, a `get`/`set` pair). Registering the same id again marks it as collapsed.
+   * @param classId class or interface node that owns the member; absent for a top-level function.
    */
-  addMethod(unit: SourceUnit, node: GraphNode, declarations: readonly ts.Declaration[]): void {
+  addMethod(unit: SourceUnit, node: GraphNode, declarations: readonly ts.Declaration[], classId?: string): void {
     this.addNode(node);
     for (const declaration of declarations) this.methodIds.set(declaration, node.id);
-    this.declarationCounts.set(node.id, (this.declarationCounts.get(node.id) ?? 0) + 1);
-    const byName = this.methodsByFile.get(unit.abs) ?? new Map<string, string>();
-    this.methodsByFile.set(unit.abs, byName.set(node.name, node.id));
+    this.methodGroups.set(node.id, [...(this.methodGroups.get(node.id) ?? []), declarations]);
+    if (!classId) return;
+    this.ownerIds.set(node.id, classId);
+    const name = ts.getNameOfDeclaration(declarations[0]);
+    if (name && ts.isPrivateIdentifier(name)) return;
+    const byName = this.membersByFile.get(unit.abs) ?? new Map<string, string>();
+    this.membersByFile.set(unit.abs, byName.set(node.name, node.id));
   }
 
   /** Id of the `method` node that `declaration` declares, if it is a node. */
@@ -56,13 +70,27 @@ export class GraphDraft {
     return this.methodIds.get(declaration);
   }
 
-  /** Id of the `method` node called `name` in the file at `abs`. */
-  methodNamed(abs: string, name: string): string | undefined {
-    return this.methodsByFile.get(abs)?.get(name);
+  /** Every AST declaration behind a `method` id, overload signatures and collapsed homonyms included. */
+  declarationsOf(id: string): readonly ts.Declaration[] {
+    return (this.methodGroups.get(id) ?? []).flat();
   }
 
-  /** False when unrelated declarations collapsed into the id: its edges are never `EXTRACTED`. */
+  /** Id of the member called `name` that other files can reach in the file at `abs`: no `#private`, no function. */
+  memberNamed(abs: string, name: string): string | undefined {
+    return this.membersByFile.get(abs)?.get(name);
+  }
+
+  /** False when several class or interface declarations share the id: its relations are never `EXTRACTED`. */
+  isUniqueClass(id: string): boolean {
+    return this.classCounts.get(id) === 1;
+  }
+
+  /**
+   * False when unrelated declarations collapsed into the id, or into the id of its class: its
+   * edges are never `EXTRACTED`. Only final once every file had its nodes collected.
+   */
   isUniqueMethod(id: string): boolean {
-    return this.declarationCounts.get(id) === 1;
+    const owner = this.ownerIds.get(id);
+    return this.methodGroups.get(id)?.length === 1 && (owner === undefined || this.isUniqueClass(owner));
   }
 }
