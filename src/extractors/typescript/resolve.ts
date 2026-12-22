@@ -1,0 +1,37 @@
+import ts from "typescript";
+import type { GraphDraft } from "./graph-draft.js";
+
+/** What the checker says about a referenced name. */
+export type MethodResolution = {
+  /** False when the checker has no symbol: only then may a pass fall back to name candidates. */
+  resolved: boolean;
+  /** Local `method` nodes among the declarations; empty for external or non-node targets. */
+  ids: string[];
+  /** One declared target: a single node id, and no declaration outside the graph. */
+  single: boolean;
+};
+
+/**
+ * Resolves a name to local `method` nodes through the checker, following import and re-export
+ * aliases. Several declarations (union, intersection, merged interfaces) give several ids.
+ */
+export function resolveMethod(name: ts.Node, checker: ts.TypeChecker, draft: GraphDraft): MethodResolution {
+  let symbol = checker.getSymbolAtLocation(name);
+  if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+  if (!symbol || checker.isUnknownSymbol(symbol)) return { resolved: false, ids: [], single: false };
+  const targets = new Set((symbol.declarations ?? []).map((declaration) => draft.methodIdOf(declaration)));
+  const ids = [...targets].filter((id) => id !== undefined);
+  return { resolved: true, ids, single: targets.size === 1 && ids.length === 1 };
+}
+
+/**
+ * `method` node that owns the code inside `node`, given the owner of the code around it. A method
+ * node owns its body; constructors, field initializers and `static` blocks have no owner; anything
+ * else (lambdas, nested functions and classes, object literals) stays with the outer owner.
+ */
+export function callerWithin(node: ts.Node, outer: string | undefined, draft: GraphDraft): string | undefined {
+  const own = draft.methodIdOf(node);
+  if (own) return own;
+  return ts.isConstructorDeclaration(node) || ts.isPropertyDeclaration(node) || ts.isClassStaticBlockDeclaration(node)
+    ? undefined : outer;
+}
