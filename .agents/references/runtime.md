@@ -30,9 +30,35 @@ HTTP MCP: fora do MVP.
 
 Artefato: `<bound>/.nero-code-graph/graph.json`.
 
-## Smoke
+## Como testar (L0–L4)
 
-See [`docs/references/testing-plan.md`](../../docs/references/testing-plan.md) (L0–L4).
+| Nível | O quê | Setup | Pass |
+| --- | --- | --- | --- |
+| **L0** | Automatizado, sempre | `npm test` + `npm run typecheck` | tudo verde |
+| **L1** | Golden via MCP | `NCG_USE_FIXTURE_EXTRACTOR=true`, `NCG_BOUND_ROOT=<pack>`, `NCG_REPO_KEY=fixture.minimal` | V1 abaixo |
+| **L2** | TS AST real | `NCG_BOUND_ROOT=<pack>/fixtures/ts-pilot`, sem flag de fixture | o mesmo V1 a partir das fontes reais |
+| **L3** | Agente conectado (Cursor/Codex) | o mesmo stdio + env, com a skill `nero-code-graph` | generate → status → neighbors sem inventar callers; pergunta de operação vai para `nero_*` |
+| **L4** | Checkout piloto | `NCG_BOUND_ROOT` = `NCG_ALLOWED_ROOTS` = checkout, `NCG_GIT_COMMIT=<sha>` | uma aresta `EXTRACTED` confere com o disco; nenhum segredo no artefato |
 
-1. `NCG_ENABLE_MUTATIONS=true NCG_BOUND_ROOT=<checkout> npm run mcp` via Inspector / Cursor / Codex (not a bare terminal).
-2. Client: `cg_generate_graph` → `cg_graph_status` → `cg_get_neighbors` on a known symbol.
+Todo nível MCP precisa de `NCG_ENABLE_MUTATIONS=true`.
+
+**V1 de L1/L2:** `cg_get_neighbors` com `nodeId: "method:src/orders/OrderService.ts#PlaceOrder"`, `direction: "incoming"` e `relationFilter: ["calls"]` devolve um hop de `method:src/api/OrdersController.ts#create`, `EXTRACTED`, `evidence.line` 10.
+
+**Inspector:** ele sobe o servidor com o próprio ambiente. Passe as variáveis como `-e` (ou no painel Environment); o `$env:` do shell costuma não chegar.
+
+```powershell
+npx @modelcontextprotocol/inspector -e NCG_ENABLE_MUTATIONS=true -e NCG_BOUND_ROOT="$PWD" -e NCG_USE_FIXTURE_EXTRACTOR=true -e NCG_REPO_KEY=fixture.minimal -- npm run start:mcp
+```
+
+**Cursor/Codex:** `command: "npx"`, `args: ["tsx", "<pack>/src/mcp/stdio-main.ts"]`, com as mesmas variáveis em `env`.
+
+**Freshness smoke:** indexe com `NCG_GIT_COMMIT=<sha>` e reinicie com outro sha → `stale: true`. Com `NCG_STRICT_FRESHNESS=true`, a consulta sem `allowStale` devolve `graph_stale`. Depois do rebuild, `stale: false`.
+
+**Mirror (opcional):** com `NCG_KNOWLEDGE_ROOT` + `NCG_MIRROR_BLOB_ROOT`, o Manifest tem fingerprint e `primaryLocation`, sem `nodes`/`edges`/`links:`, e o blob fica fora do KR.
+
+| Sinal | Significado |
+| --- | --- |
+| `npm run mcp` parado num terminal | Esperado: o stdio espera um cliente MCP |
+| `mutations_disabled` | A env não chegou ao processo **servidor** |
+| Vizinhos vazios num checkout real | Id de nó errado ou limite do extrator (calls com escopo de import) |
+| Resposta só por grep com grafo fresco | Falha de roteamento: prefira `cg_*` |

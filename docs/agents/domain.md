@@ -8,7 +8,8 @@ How the engineering skills should consume this repo's domain documentation when 
 
 - **`CONTEXT.md`** at the repo root, or
 - **`CONTEXT-MAP.md`** at the repo root if it exists — it points at one `CONTEXT.md` per context. Read each one relevant to the topic.
-- **`docs/adr/`** — read ADRs that touch the area you're about to work in. In multi-context repos, also check `src/<context>/docs/adr/` for context-scoped decisions.
+- **`docs/ADRs/`** — read ADRs that touch the area you're about to work in. In multi-context repos, also check `src/<context>/docs/ADRs/` for context-scoped decisions.
+- **`docs/specs/`** — specs with status (`pendente` / `implementado`) for the area you're touching.
 - **`.agents/references/`** — operational checkout notes (structure, runtime, contracts, security). Index: `.agents/references/index.md`.
 
 If any of these files don't exist, **proceed silently**. Don't flag their absence; don't suggest creating them upfront. The `/domain-modeling` skill (reached via `/grill-with-docs` and `/improve-codebase-architecture`) creates them lazily when terms or decisions actually get resolved.
@@ -22,9 +23,9 @@ Single-context repo (this repo):
 ├── CONTEXT.md
 ├── AGENTS.md
 ├── .agents/references/          ← pack/runtime notes for agents
-├── docs/adr/                    ← ADRs (created when decisions land)
+├── docs/ADRs/                   ← ADRs (created when decisions land)
+├── docs/specs/                  ← specs with status (pendente / implementado)
 ├── docs/agents/                 ← engineering-skills config (this folder)
-├── docs/references/             ← specs / grill / open questions
 └── docs/backlog/                ← seed tickets (canonical tracker = GitHub)
 ```
 

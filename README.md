@@ -47,8 +47,8 @@ continuar; a primeira página pode ser incompleta.
 | --- | --- |
 | Agentes (índice) | [`AGENTS.md`](AGENTS.md) |
 | Runtime / env | [`.agents/references/runtime.md`](.agents/references/runtime.md) |
-| Spec | [`docs/references/spec-code-graph-pack.md`](docs/references/spec-code-graph-pack.md) |
-| Testing plan | [`docs/references/testing-plan.md`](docs/references/testing-plan.md) |
+| Specs (com status) / ADRs | [`docs/specs/`](docs/specs/) · [`docs/ADRs/`](docs/ADRs/) |
+| Testing plan (L0–L4) | [`.agents/references/runtime.md`](.agents/references/runtime.md#como-testar-l0l4) |
 | Backlog | GitHub Issues · [`docs/backlog/`](docs/backlog/) |
 
 ## Próximo passo

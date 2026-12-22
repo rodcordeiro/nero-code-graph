@@ -6,14 +6,13 @@ This pack builds a **code graph** from a project checkout. Agents use the MCP to
 
 ## Ubiquitous language
 
+### Pack and storage
+
 | Term | Meaning |
 | --- | --- |
 | **Pack** | Optional nero-core add-on (MCP + skill). Not part of Nero core schema. |
 | **CodeGraph** | Core module. Loads, rebuilds, and queries the graph. |
 | **GraphDocument** | Versioned graph snapshot (`schemaVersion`, nodes, edges, fingerprint). |
-| **Node** | `file`, `class`, or `method` in the checkout. |
-| **Edge** | Relation such as `imports` or `calls`, with provenance. |
-| **Provenance** | `EXTRACTED` (resolved structure), `INFERRED` (likely relation), `AMBIGUOUS` (candidate). |
 | **Extractor** | Adapter that reads source and returns a `GraphDocument`. |
 | **GraphStore** | Adapter that reads/writes a `GraphDocument`. |
 | **project_artifact** | Graph file in the analyzed checkout (default `.nero-code-graph/`). |
@@ -23,8 +22,52 @@ This pack builds a **code graph** from a project checkout. Agents use the MCP to
 | **Bound root** | Allowlisted checkout root for read/rebuild. |
 | **Pilot** | First real checkout used to prove “who calls X?”. |
 
+### Graph structure
+
+| Term | Meaning |
+| --- | --- |
+| **Node** | `file`, `class`, or `method` in the checkout. Interfaces, records and structs are `class` nodes; top-level functions are `method` nodes contained by their file (ADR-0003). |
+| **Edge** | Directed relation between two nodes, with provenance and, when known, evidence. |
+| **Provenance** | `EXTRACTED` (resolved structure), `INFERRED` (likely relation), `AMBIGUOUS` (candidate). |
+| **Evidence** | File and line of the code that justifies an edge — for calls, the call site, not the declaration. |
+| **Local type** | Type declared inside the bound root and resolvable to a single declaration. Anything else is **external**. _Avoid_: internal type. |
+| **Unresolved reference** | A base or call target that the extractor cannot tie to a single local type. It produces no confirmed edge. |
+
+### Relations
+
+| Term | Meaning |
+| --- | --- |
+| **calls** | A method invokes another at an evidenced call site. |
+| **inherits** | A class extends a local base class, or an interface extends a local interface. Direction: heir → base. _Avoid_: extends. |
+| **implements** | A class declares a local interface in its base list. Direction: implementer → interface. |
+| **dispatches** | Execution handed to code chosen elsewhere (DI container, mediator, external callback API): interface member → implementation, caller → request handler, registrar → method group. Never `EXTRACTED`. Direction: delivery point → executed code. _Avoid_: virtual call, binding. |
+| **Candidate link** | An `INFERRED` or `AMBIGUOUS` edge: plausible, but not proven by the extractor. |
+
+### C# shapes the extractor recognizes
+
+| Term | Meaning |
+| --- | --- |
+| **Base list** | Every type reference after `:` in a declaration, generics included, `where` excluded. |
+| **Explicit base call** | `base.M(...)`: resolved inside the verified local class hierarchy only. |
+| **Request handler** | Local type whose base list has the request as first generic argument and that declares `Handle`. |
+| **Method group** | A method named without an argument list and passed as a value (argument or `+=`). _Avoid_: delegate, function pointer. |
+| **Interpolation hole** | The code inside `{...}` of an interpolated string. Literal text and escaped braces are not code. |
+
+### Quality
+
+| Term | Meaning |
+| --- | --- |
+| **Quality block** | Optional part of the graph status that says how far to trust the graph: ambiguity ratio, unresolved bases and calls by reason, ports without implementation, candidate links emitted, methods without calls by reason. |
+| **Entrypoint** | Method expected to have no local caller: `Main`, a test method marked by a known attribute, or an override of an unresolved base. |
+| **Unexplained method** | Method without calls that fits no other reason: not an entrypoint, not an interface member without callers, not an implementation without inbound links. Candidate for dead code. _Avoid_: dead code (not proven). |
+
 ## Product boundary
 
 - Structural questions → this MCP (`cg_*`).
 - Operational knowledge (decisions, rules) → Nero Knowledge MCP.
 - Do not turn code-graph edges into Nero `links:`.
+
+## Decisions and specs
+
+- ADRs: `docs/ADRs/`.
+- Specs, each with a status (`pendente` or `implementado`): `docs/specs/`.
