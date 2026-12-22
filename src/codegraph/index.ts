@@ -1,4 +1,4 @@
-export { CodeGraph, type AttributeFilter, type CodeGraphOptions, type GraphStatus, type NeighborQuery } from "./code-graph.js";
+export { CodeGraph, type AttributeFilter, type CodeGraphOptions, type GraphStatus, type NeighborQuery, type TestCodeFilter } from "./code-graph.js";
 export { FixtureExtractor } from "./fixture-extractor.js";
 export { MemoryGraphStore } from "./memory-store.js";
 export { DotnetAstExtractor } from "../extractors/dotnet-ast-extractor.js";

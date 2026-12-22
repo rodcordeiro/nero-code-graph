@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { extname, join, relative, resolve } from "node:path";
+import { dirname, extname, join, relative, resolve } from "node:path";
 import { makeNodeId } from "../contracts/node-id.js";
 import {
   GRAPH_SCHEMA_VERSION,
@@ -30,7 +30,7 @@ export type DotnetAstExtractorOptions = {
   entrypointAttributes?: string[];
 };
 
-function listCsFiles(root: string): string[] {
+function listCsFiles(root: string, exts: Set<string> = CODE_EXTS): string[] {
   const out: string[] = [];
   const walk = (dir: string) => {
     for (const name of readdirSync(dir)) {
@@ -46,7 +46,7 @@ function listCsFiles(root: string): string[] {
       const full = join(dir, name);
       const st = statSync(full);
       if (st.isDirectory()) walk(full);
-      else if (CODE_EXTS.has(extname(name).toLowerCase())) out.push(full);
+      else if (exts.has(extname(name).toLowerCase())) out.push(full);
     }
   };
   walk(root);
@@ -57,9 +57,11 @@ function rel(root: string, abs: string): string {
   return relative(root, abs).replace(/\\/g, "/");
 }
 
-/** Content-ish fingerprint of C# sources under root (path + mtime). */
+const FINGERPRINT_EXTS = new Set([".cs", ".csproj"]);
+
+/** Content-ish fingerprint of C# sources and `.csproj` files under root (path + mtime). */
 export function fingerprintDotnetSources(root: string): string {
-  const files = listCsFiles(resolve(root)).sort();
+  const files = listCsFiles(resolve(root), FINGERPRINT_EXTS).sort();
   return createHash("sha256")
     .update(files.map((f) => rel(resolve(root), f) + ":" + statSync(f).mtimeMs).join("|"))
     .digest("hex")
@@ -804,18 +806,56 @@ function emitTypeRelations(
   return unresolvedBases;
 }
 
+/** Known test-framework method attributes (xUnit, NUnit, MSTest): entry points and test-code marks. */
+const TEST_ATTRIBUTE_NAMES = ["Fact", "Theory", "Test", "TestCase", "TestMethod", "DataTestMethod"] as const;
+const TEST_ATTRIBUTES: ReadonlySet<string> = new Set(TEST_ATTRIBUTE_NAMES);
+
 /**
  * Attributes that mark an uncalled method as an entry point by default: test frameworks (xUnit,
  * NUnit, MSTest), ASP.NET Core HTTP actions and the known task attribute (spec 003, story 17).
  */
 export const DEFAULT_ENTRYPOINT_ATTRIBUTES: readonly string[] = [
-  "Fact", "Theory", "Test", "TestCase", "TestMethod", "DataTestMethod",
+  ...TEST_ATTRIBUTE_NAMES,
   "HttpGet", "HttpPost", "HttpPut", "HttpPatch", "HttpDelete", "HttpHead", "HttpOptions", "Route",
   "Task",
 ];
 
 /** Attribute name as stored on nodes: no `global::`, namespace nor `Attribute` suffix. */
 const attributeKey = (name: string) => name.trim().replace(/^global::/, "").split(".").pop()!.replace(/Attribute$/, "");
+
+/** `PackageReference` ids of a known test framework (xUnit, NUnit, MSTest), case-insensitive. */
+const TEST_PACKAGE_RE = /^(?:xunit|nunit|mstest)(?:\.|$)/i;
+
+/**
+ * Project directories (relative to root, `""` for root) mapped to whether a `.csproj` there
+ * references a known test framework by `PackageReference`. Plain text read: MSBuild,
+ * `Directory.Build.props` and imports are not evaluated.
+ */
+function readProjects(root: string): Map<string, boolean> {
+  const projects = new Map<string, boolean>();
+  for (const project of listCsFiles(root, new Set([".csproj"]))) {
+    const text = readFileSync(project, "utf8").replace(/<!--[\s\S]*?-->/g, "");
+    const test = [...text.matchAll(/<PackageReference\b[^>]*?\bInclude\s*=\s*"([^"]+)"/gi)]
+      .some(m => TEST_PACKAGE_RE.test(m[1].trim()));
+    const dir = rel(root, dirname(project));
+    projects.set(dir, (projects.get(dir) ?? false) || test);
+  }
+  return projects;
+}
+
+/**
+ * Whether a source is test code: its nearest project directory above it references a test
+ * framework, or one of its methods carries a known test attribute.
+ */
+function isTestSource(source: Source, projects: Map<string, boolean>): boolean {
+  if (source.methods.some(method => method.attributes.some(attribute => TEST_ATTRIBUTES.has(attribute.name)))) return true;
+  const parent = (path: string) => path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+  for (let dir = parent(source.path); ; dir = parent(dir)) {
+    const test = projects.get(dir);
+    if (test !== undefined) return test;
+    if (dir === "") return false;
+  }
+}
 
 /** Strongest reason first: a collapsed id takes the reason of its strongest declaration. */
 const WITHOUT_CALLS_ORDER: MethodWithoutCallsReason[] =
@@ -1097,6 +1137,8 @@ export class DotnetAstExtractor implements Extractor {
       return { path: rel(root, abs), text, raw, classes, methods: extractMethods(text, raw, classes),
         namespace: extractNamespace(text), usings: extractUsings(text) };
     });
+    const projects = readProjects(root);
+    const testSources = new Set(sources.filter(source => isTestSource(source, projects)));
     const nodeMap = new Map<string, GraphNode>();
     const edgeMap = new Map<string, GraphEdge>();
     const fileId = (source: Source) => makeNodeId({ kind: "file", relativePath: source.path, symbol: source.path.split("/").pop()! });
@@ -1107,7 +1149,8 @@ export class DotnetAstExtractor implements Extractor {
     };
     const addNode = (id: string, kind: GraphNode["kind"], name: string, source: Source, line: number,
       attributes: NodeAttribute[] = []) => {
-      const node = nodeMap.get(id) ?? { id, kind, name, location: { file: source.path, line }, language: "csharp" };
+      const node: GraphNode = nodeMap.get(id) ?? { id, kind, name, location: { file: source.path, line }, language: "csharp",
+        ...(kind !== "file" && testSources.has(source) ? { testCode: true } : {}) };
       nodeMap.set(id, node);
       // Collapsed ids (partial types, overloads) carry the union of their declarations' attributes.
       for (const attribute of attributes) {

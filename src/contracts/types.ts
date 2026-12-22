@@ -57,6 +57,11 @@ export type GraphNode = {
   location: SourceLocation;
   language?: string;
   /**
+   * `class`/`method` only, emitted only when `true`: the node is test code (spec 003). Absent means
+   * production or not measured by the extractor.
+   */
+  testCode?: boolean;
+  /**
    * Attributes declared on this `class`/`method` only (a method never carries its class's
    * attributes). Absent when none. Additive: consumers ignore unknown fields.
    */

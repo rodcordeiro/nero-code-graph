@@ -51,6 +51,23 @@ describe("MCP host cg_* tools", () => {
     expect(schema.safeParse({ nodeId: "x", relationFilter: ["overrides"] }).success).toBe(false);
   });
 
+  it("accepts the test-code filter on query and neighbors and forwards it to CodeGraph", async () => {
+    for (const schema of [z.object(neighborsSchema), z.object(querySchema)]) {
+      const base = { nodeId: "x", question: "x" };
+      for (const testCodeFilter of ["production", "test", "both"]) {
+        expect(schema.safeParse({ ...base, testCodeFilter }).success).toBe(true);
+      }
+      expect(schema.safeParse({ ...base, testCodeFilter: "tests" }).success).toBe(false);
+    }
+    // The golden fixture has no test-code marks: only-test empties the result.
+    const h = host();
+    await h.cg_generate_graph({});
+    const matched = async (testCodeFilter?: "production" | "test") =>
+      JSON.parse((await h.cg_query_graph({ question: "PlaceOrder", testCodeFilter })).content[0].text).payload.matchedNodeIds;
+    expect((await matched("production")).length).toBeGreaterThan(0);
+    expect(await matched("test")).toEqual([]);
+  });
+
   it("accepts attribute filters on query and neighbors, and forwards them", async () => {
     for (const schema of [z.object(neighborsSchema), z.object(querySchema)]) {
       const base = { nodeId: "x", question: "x" };

@@ -65,6 +65,24 @@ export type GraphQuality = Omit<GraphStats, "nodeCount" | "edgeCount" | "interfa
 };
 
 /**
+ * Test-code filter (spec 003): `production` keeps only nodes without the `testCode` mark, `test`
+ * only marked nodes, `both` (default) everything. A hop is kept when both endpoints pass.
+ */
+export type TestCodeFilter = "production" | "test" | "both";
+
+/**
+ * Predicate over node ids for a test-code filter; `null` when nothing is filtered.
+ *
+ * @param doc Loaded document (source of the `testCode` marks).
+ * @param filter Requested filter; absent or `both` disables filtering.
+ */
+function testCodePredicate(doc: GraphDocument, filter?: TestCodeFilter): ((id: string) => boolean) | null {
+  if (!filter || filter === "both") return null;
+  const tests = new Set(doc.nodes.filter((n) => n.testCode === true).map((n) => n.id));
+  return filter === "test" ? (id) => tests.has(id) : (id) => !tests.has(id);
+}
+
+/**
  * Attribute condition on a node (spec 003). `name` is compared normalized (no namespace, no
  * `Attribute` suffix). `present` (default true) asks for presence or absence; with `argument`,
  * the condition is "has (or lacks) this attribute with this named argument". Only `class` and
@@ -81,6 +99,7 @@ export type NeighborQuery = {
   direction?: "outgoing" | "incoming" | "both";
   relationFilter?: EdgeKind[];
   provenanceFilter?: Provenance[];
+  testCodeFilter?: TestCodeFilter;
   /** Every condition must hold on the neighbor node (the other end of the edge). */
   attributeFilter?: AttributeFilter[];
   allowStale?: boolean;
@@ -100,6 +119,7 @@ export type KeywordQueryOptions = QueryOptions & {
   limit?: number;
   /** Opaque continuation returned by the preceding page of this query. */
   cursor?: string;
+  testCodeFilter?: TestCodeFilter;
 };
 
 export type KeywordQueryPayload = {
@@ -262,9 +282,11 @@ export class CodeGraph {
     const blocked = this.refuseIfStale(envelope, query.allowStale);
     if (blocked) return blocked;
     const direction = query.direction ?? "both";
+    const keep = testCodePredicate(doc, query.testCodeFilter);
     const nodes = query.attributeFilter?.length ? new Map(doc.nodes.map((n) => [n.id, n])) : undefined;
     const hops: QueryHop[] = [];
     for (const edge of doc.edges) {
+      if (keep && !(keep(edge.from) && keep(edge.to))) continue;
       if (query.relationFilter && !query.relationFilter.includes(edge.kind)) {
         continue;
       }
@@ -358,6 +380,7 @@ export class CodeGraph {
     const scope = createHash("sha256")
       .update(JSON.stringify({
         question,
+        testCodeFilter: options?.testCodeFilter ?? "both",
         attributeFilter: options?.attributeFilter,
         target: doc.target,
         builtAt: doc.builtAt,
@@ -393,7 +416,9 @@ export class CodeGraph {
       .toLowerCase()
       .split(/[^a-z0-9_#./:-]+/i)
       .filter((t) => t.length > 2);
+    const keep = testCodePredicate(doc, options?.testCodeFilter);
     const matched = doc.nodes.filter((n) => {
+      if (keep && !keep(n.id)) return false;
       const hay = `${n.id} ${n.name}`.toLowerCase();
       return tokens.some((t) => hay.includes(t)) && matchesAttributeFilter(n, options?.attributeFilter);
     });
@@ -401,6 +426,7 @@ export class CodeGraph {
     const hops: QueryHop[] = [];
     let totalHops = 0;
     for (const edge of doc.edges) {
+      if (keep && !(keep(edge.from) && keep(edge.to))) continue;
       if (ids.has(edge.from) || ids.has(edge.to)) {
         if (totalHops >= offset && hops.length < limit) {
           hops.push({
