@@ -87,6 +87,8 @@ export type GraphNode = {
   owner?: string;
   /** `table` only: whether the object is a table or a view, when known. */
   objectType?: "table" | "view";
+  /** `property` only: declared type as written in source, whitespace removed (`List<Item>`, `int?`). */
+  declaredType?: string;
 };
 
 export type GraphEdge = {
@@ -137,6 +139,17 @@ export type UnresolvedTypeUseReason = "externalType" | "ambiguous" | "blockedByA
  */
 export type UnparsedSqlReason = "dynamic" | "unsupportedStatement" | "parseError";
 
+/**
+ * Why a .NET property access produced no `reads`/`writes` edge (spec 004).
+ * `untypedReceiver`: receiver without known type (`dynamic`, `var` from an external call, a call
+ * result) and several local properties with that name; `externalType`: receiver type outside the
+ * checkout (or a local type whose base is external) while a local homonym exists; `noLocalCandidate`:
+ * receiver type local but no property, field or method with that name in it or its local bases.
+ * Accesses with no local homonym and a non-local receiver are not property accesses of the checkout
+ * and are not counted.
+ */
+export type UnresolvedPropertyAccessReason = "untypedReceiver" | "externalType" | "noLocalCandidate";
+
 /** Why a method has no incoming `calls`/`dispatches` (spec 002). */
 export type MethodWithoutCallsReason =
   | "entrypoint"
@@ -177,6 +190,8 @@ export type GraphStats = {
    * outside the checkout).
    */
   interfaceMethodsWithoutImplementation?: SampledCount;
+  /** Property accesses with no `reads`/`writes` edge, by reason; sample ids are accessing methods (spec 004). */
+  unresolvedPropertyAccesses?: Record<UnresolvedPropertyAccessReason, SampledCount>;
   /**
    * Production methods (no `testCode` mark) that no test method reaches over `calls`/`dispatches`
    * within `depth` hops (spec 003, stories 20-21). Structural reach, not execution coverage.

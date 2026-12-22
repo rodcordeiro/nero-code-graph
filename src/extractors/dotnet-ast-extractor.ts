@@ -14,6 +14,7 @@ import {
   type SampledCount,
   type MethodWithoutCallsReason,
   type UnresolvedCallReason,
+  type UnresolvedPropertyAccessReason,
   type UnresolvedTypeUseReason,
 } from "../contracts/types.js";
 import type { Extractor } from "../codegraph/ports.js";
@@ -1030,6 +1031,254 @@ function indexRequestHandlers(sources: Source[], hierarchy: ReturnType<typeof in
   return handlers;
 }
 
+// ---- Properties and reads/writes (spec 004, slice 2) ----
+
+/** Property declared as an immediate member of a type (auto, bodied, `init`, expression-bodied). */
+type PropertyHit = { name: string; type: string; line: number; owner: ClassHit };
+type PropertyTarget = { source: Source; property: PropertyHit };
+
+/** Words a property-declaration match may capture as "type" that never are one. */
+const NOT_PROPERTY_TYPES = new Set(["class", "struct", "interface", "record", "enum", "event", "delegate",
+  "namespace", "return", "new", "else", "operator", "get", "set", "init", "await", "throw", "case", "using"]);
+
+/**
+ * Property declarations of a source (masked text): `T Name {` or `T Name =>` directly inside a
+ * type body. Fields (`T name;`, `T name =`), methods, events, indexers and explicit interface
+ * implementations are not properties here.
+ */
+function extractProperties(masked: string, classes: ClassHit[]): PropertyHit[] {
+  const hits: PropertyHit[] = [];
+  const depth = depths(masked);
+  const re = new RegExp(String.raw`\b${MODIFIERS}(?:required\s+)?(${TYPE})\s+([A-Za-z_]\w*)\s*(?=\{|=>)`, "g");
+  for (const m of masked.matchAll(re)) {
+    const owner = classes.filter(c => m.index > c.bodyStart && m.index < c.bodyEnd)
+      .sort((a, b) => b.bodyStart - a.bodyStart)[0];
+    if (!owner || depth[m.index] !== depth[owner.bodyStart] + 1) continue;
+    if (NOT_PROPERTY_TYPES.has(m[1]) || /\bevent\s+$/.test(masked.slice(Math.max(0, m.index - 12), m.index))) continue;
+    hits.push({ name: m[2], type: m[1].replace(/\s+/g, ""), line: lineAt(masked, m.index), owner });
+  }
+  return hits;
+}
+
+/**
+ * Properties of every source indexed by declaring type and by name, plus the field types of each
+ * type (a field in a chain is followed by its type without emitting an edge).
+ */
+function indexProperties(sources: Source[]) {
+  const byOwner = new Map<ClassHit, Map<string, PropertyTarget>>();
+  const byName = new Map<string, PropertyTarget[]>();
+  const fields = new Map<ClassHit, Map<string, string>>();
+  const all: PropertyTarget[] = [];
+  for (const source of sources) {
+    for (const property of extractProperties(source.text, source.classes)) {
+      const target = { source, property };
+      all.push(target);
+      const members = byOwner.get(property.owner) ?? new Map<string, PropertyTarget>();
+      if (!members.has(property.name)) members.set(property.name, target);
+      byOwner.set(property.owner, members);
+      byName.set(property.name, [...byName.get(property.name) ?? [], target]);
+    }
+    for (const owner of source.classes) {
+      const body = source.text.slice(owner.bodyStart + 1, owner.bodyEnd);
+      const depth = depths(body);
+      const types = new Map<string, string>();
+      for (const m of body.matchAll(new RegExp(String.raw`\b${MODIFIERS}(${TYPE})\s+([A-Za-z_]\w*)\s*(?=[;=,])`, "g"))) {
+        if (depth[m.index] === 0 && !NON_METHODS.has(m[1])) types.set(m[2], m[1].replace(/\s+/g, ""));
+      }
+      fields.set(owner, types);
+    }
+  }
+  return { all, byOwner, byName, fields };
+}
+
+/** Node id of a property: `property:path#Class.Name` (ADR-0006). */
+function propertyId(target: PropertyTarget): string {
+  return makeNodeId({ kind: "property", relativePath: target.source.path, symbol: `${target.property.owner.name}.${target.property.name}` });
+}
+
+/** Per-reason tally of unresolved property accesses: access count plus accessing method ids. */
+type PropertyAccessTally = Record<UnresolvedPropertyAccessReason, { count: number; methods: Set<string> }>;
+
+/** Empty tally for `emitPropertyAccesses`. */
+function newPropertyAccessTally(): PropertyAccessTally {
+  return { untypedReceiver: { count: 0, methods: new Set() }, externalType: { count: 0, methods: new Set() },
+    noLocalCandidate: { count: 0, methods: new Set() } };
+}
+
+/** `stats.unresolvedPropertyAccesses` from a tally (sorted sample of up to `SAMPLE_LIMIT` method ids). */
+function propertyAccessStats(tally: PropertyAccessTally): Record<UnresolvedPropertyAccessReason, SampledCount> {
+  return Object.fromEntries(Object.entries(tally).map(([reason, { count, methods }]) =>
+    [reason, { count, sampleIds: [...methods].sort().slice(0, SAMPLE_LIMIT) }])) as Record<UnresolvedPropertyAccessReason, SampledCount>;
+}
+
+/** Receiver state while walking an access chain. */
+type ReceiverState = { kind: "local"; owner: Owner } | { kind: "untyped" } | { kind: "external" };
+
+/** Prefixes after which an identifier is a type or a name, never a value access. */
+const NOT_ACCESS_PREFIX = /(?:(?:\bnew|\bis|\bas|\btypeof\s*\(|\bnameof\s*\(|\bdefault\s*\(|\bsizeof\s*\(|\bclass|\bstruct|\binterface|\brecord|\benum|\bgoto)\s*|<|::)$/;
+
+/** Whether `offset` lies directly in an object/collection initializer brace (`new T { ... }`). */
+function insideInitializer(text: string, from: number, offset: number): boolean {
+  let depth = 0;
+  let open = -1;
+  for (let i = offset - 1; i >= from; i--) {
+    if (text[i] === "}") depth++;
+    else if (text[i] === "{" && depth-- === 0) {
+      open = i;
+      break;
+    }
+  }
+  if (open < 0) return false;
+  let j = lastNonSpace(text, open - 1);
+  if (text[j] === ")") {
+    const paren = matchingBack(text, j, "(", ")");
+    if (paren < 0) return false;
+    j = lastNonSpace(text, paren - 1);
+  }
+  const head = text.slice(Math.max(from, j - 200), j + 1);
+  return /\bnew(?:\s+(?:global::)?[\w.]+(?:\s*<[^;{}()]*>)?(?:\s*\[[\s,]*\])?)?$/.test(head) || /[=,([]$/.test(head);
+}
+
+/**
+ * `reads`/`writes` method → property for one method body (spec 004, stories 1, 2, 5–9). Each access
+ * chain (`a.B.C`, `this.B`, implicit `B`, `new T().B`) is walked segment by segment while the
+ * receiver type is local and known: `EXTRACTED` for the property found on that type or up its local
+ * base chain; `AMBIGUOUS` when the receiver has no type and exactly one local property has the name;
+ * nothing for an external receiver type. The left side of `=` is a write, everything else a read
+ * (initializers and compound assignment are slice 3). One edge per access line.
+ *
+ * @param context.bindingType declared or inferred type of a local/parameter/field in scope (`null` if untyped).
+ * @param context.localBound whether a local or parameter (not a member) named `name` is in scope.
+ */
+function emitPropertyAccesses(context: {
+  source: Source;
+  caller: MethodHit;
+  hierarchy: ReturnType<typeof indexHierarchy>;
+  properties: ReturnType<typeof indexProperties>;
+  bindingType: (name: string, offset: number) => string | null;
+  localBound: (name: string, offset: number) => boolean;
+  from: string;
+  addEdge: (edge: GraphEdge) => void;
+  tally: PropertyAccessTally;
+}): void {
+  const { source, caller, hierarchy, properties, from, addEdge, tally } = context;
+  const text = source.text;
+  const start = caller.bodyStart;
+  const end = caller.bodyEnd + 1;
+  const body = text.slice(start, end);
+  const count = (reason: UnresolvedPropertyAccessReason) => {
+    tally[reason].count++;
+    tally[reason].methods.add(from);
+  };
+  const stateOf = (type: string | null, context: Source): ReceiverState => {
+    const bare = type?.replace(/\?$/, "") ?? null;
+    if (!bare || bare === "dynamic" || bare === "object" || bare === "var") return { kind: "untyped" };
+    const { hits, blocked } = hierarchy.resolve(context, bare);
+    if (blocked || hits.length > 1) return { kind: "untyped" };
+    return hits.length === 1 ? { kind: "local", owner: hits[0] } : { kind: "external" };
+  };
+  /** Property `name` on `owner` or its local bases; `external` when the chain reaches a non-local base. */
+  const find = (owner: Owner, name: string): { property?: PropertyTarget; field?: string; external?: boolean; member?: boolean } => {
+    const seen = new Set<ClassHit>();
+    for (let level: Owner | null | undefined = owner; level && !seen.has(level.owner); level = hierarchy.baseOf(level)) {
+      seen.add(level.owner);
+      const property = properties.byOwner.get(level.owner)?.get(name);
+      if (property) return { property };
+      const field = properties.fields.get(level.owner)?.get(name);
+      if (field) return { field };
+      if (hierarchy.methods.get(level.owner)?.has(name)) return { member: true };
+      if (hierarchy.baseOf(level) === undefined) return { external: true };
+    }
+    return {};
+  };
+  const emit = (target: PropertyTarget, offset: number, write: boolean, certain: boolean) => {
+    addEdge({ from, to: propertyId(target), kind: write ? "writes" : "reads", provenance: certain ? "EXTRACTED" : "AMBIGUOUS",
+      evidence: { file: source.path, line: lineAt(text, offset) } });
+  };
+  /** Walk `segments` (name + absolute offset) from `state`; the last one is written when `write`. */
+  const walk = (state: ReceiverState, segments: { name: string; offset: number }[], write: boolean) => {
+    for (const [i, { name, offset }] of segments.entries()) {
+      const isWrite = write && i === segments.length - 1;
+      if (state.kind === "untyped") {
+        const candidates = properties.byName.get(name) ?? [];
+        if (candidates.length === 1) emit(candidates[0], offset, isWrite, false);
+        else if (candidates.length > 1) count("untypedReceiver");
+        return;
+      }
+      if (state.kind === "external") {
+        if (properties.byName.has(name)) count("externalType");
+        return;
+      }
+      const found = find(state.owner, name);
+      if (found.property) {
+        emit(found.property, offset, isWrite, true);
+        state = stateOf(found.property.property.type, found.property.source);
+      } else if (found.field) {
+        state = stateOf(found.field, state.owner.source);
+      } else if (found.external) {
+        if (properties.byName.has(name)) count("externalType");
+        return;
+      } else {
+        if (!found.member) count("noLocalCandidate");
+        return;
+      }
+    }
+  };
+  /** Segments of a dotted chain text starting at absolute `at`; drops a trailing call, reports a trailing `=`. */
+  const parse = (chain: string, at: number): { segments: { name: string; offset: number }[]; write: boolean } => {
+    const segments = [...chain.matchAll(/[A-Za-z_]\w*/g)].map(m => ({ name: m[0], offset: at + m.index! }));
+    const after = text.slice(at + chain.length, at + chain.length + 300);
+    if (/^\s*(?:<[^;{}()=]*>)?\s*\(/.test(after)) segments.pop();
+    return { segments, write: /^\s*=(?![=>])/.test(after) };
+  };
+  const self: Owner = { source, owner: caller.owner };
+  // Chains headed by an identifier, `this` or `base`.
+  for (const m of body.matchAll(/(?<![\w.@$]|::)([A-Za-z_]\w*)((?:\s*\??\.\s*[A-Za-z_]\w*)*)/g)) {
+    const head = m[1];
+    const at = start + m.index;
+    if (NOT_ACCESS_PREFIX.test(body.slice(Math.max(0, m.index - 12), m.index))) continue;
+    const { segments, write } = parse(m[0], at);
+    const rest = segments.slice(1);
+    if (head === "this" || head === "base") {
+      const state: ReceiverState | null = head === "this" ? { kind: "local", owner: self } : (() => {
+        const base = hierarchy.baseOf(self);
+        return base === undefined ? { kind: "external" as const } : base ? { kind: "local" as const, owner: base } : null;
+      })();
+      if (state && rest.length) walk(state, rest, write);
+      continue;
+    }
+    if (NOT_TYPES.has(head) || !segments.length) continue;
+    if (context.localBound(head, at)) {
+      if (rest.length) walk(stateOf(context.bindingType(head, at), source), rest, write);
+      continue;
+    }
+    const after = text.slice(at + m[0].length, at + m[0].length + 60);
+    const next = after.match(/^\s*@?([A-Za-z_]\w*)/)?.[1];
+    // `T name` declaration, generic type, named argument or initializer member (slice 3).
+    if (!rest.length && ((next && !AFTER_EXPRESSION.has(next)) || /^(?:<|\s*(?:\?\s*[A-Za-z_]|\[\s*\]|:(?!:)))/.test(after))) continue;
+    if (!rest.length && write && insideInitializer(text, start, at)) continue;
+    const own = find(self, head);
+    if (own.property || own.field) {
+      walk({ kind: "local", owner: self }, segments, write);
+      continue;
+    }
+    // Unbound capitalised head: a local static type, else a namespace or external type (not counted).
+    if (/^[A-Z]/.test(head) && rest.length) {
+      const state = stateOf(head, source);
+      if (state.kind === "local") walk(state, rest, write);
+    }
+  }
+  // Chains on an expression result: `new T(...).B` resolves; other results are untyped receivers.
+  for (const m of body.matchAll(/[)\]}]\s*\??\.\s*([A-Za-z_]\w*(?:\s*\??\.\s*[A-Za-z_]\w*)*)/g)) {
+    const close = start + m.index;
+    const at = start + m.index + m[0].indexOf(m[1]);
+    const { segments, write } = parse(m[1], at);
+    if (!segments.length) continue;
+    const created = text[close] === "]" ? null : createdTypeBefore(text, close);
+    walk(created && created.start >= start ? stateOf(created.type, source) : { kind: "untyped" }, segments, write);
+  }
+}
+
 /**
  * Absolute [start, end) ranges of the top-level arguments between `open` and `close` parentheses,
  * on masked source. A span is dropped only when it is empty in
@@ -1254,6 +1503,16 @@ export class DotnetAstExtractor implements Extractor {
     // File pairs the former namespace expansion linked (`imports` INFERRED), now only counted.
     const namespaceImportsSkipped = sources.reduce((count, source) => count + reachable(source).length - 1, 0);
     const hierarchy = indexHierarchy(sources);
+    // Spec 004 slice 2: property nodes (`contains` class → property) and the access tally.
+    const properties = indexProperties(sources);
+    for (const target of properties.all) {
+      const id = propertyId(target);
+      addNode(id, "property", target.property.name, target.source, target.property.line);
+      nodeMap.get(id)!.declaredType ??= target.property.type;
+      addEdge({ from: classId(target.source, target.property.owner), to: id, kind: "contains", provenance: "EXTRACTED",
+        evidence: { file: target.source.path, line: target.property.line } });
+    }
+    const propertyAccesses = newPropertyAccessTally();
     const unresolvedTypeUses = emitTypeUseImports(sources, hierarchy, fileId, addEdge);
     const unresolvedBases = emitTypeRelations(sources, hierarchy, classId, methodId, addEdge);
     const requestHandlers = indexRequestHandlers(sources, hierarchy);
@@ -1514,6 +1773,9 @@ export class DotnetAstExtractor implements Extractor {
           }
           emitDispatches(targets, offset);
         };
+        emitPropertyAccesses({ source, caller, hierarchy, properties, from: methodId(source, caller), addEdge,
+          tally: propertyAccesses, bindingType: (name, offset) => bindingType(name, offset, 1),
+          localBound: (name, offset) => bindings.some(b => !fields.includes(b) && b.name === name && b.start < offset && offset <= b.end) });
         for (const subscription of body.matchAll(/\+=\s*([A-Za-z_][\w.\s]*?)\s*;/g)) {
           const start = subscription.index + subscription[0].indexOf(subscription[1]);
           emitMethodGroup(subscription[1], caller.bodyStart + start);
@@ -1596,7 +1858,7 @@ export class DotnetAstExtractor implements Extractor {
       builtAt: new Date().toISOString(), sourceFingerprint: fingerprintDotnetSources(root),
       extractorId: this.id, extractorVersion: this.version, nodes, edges,
       stats: { nodeCount: nodes.length, edgeCount: edges.length, unresolvedBases, unresolvedCalls,
-        namespaceImportsSkipped, unresolvedTypeUses,
+        namespaceImportsSkipped, unresolvedTypeUses, unresolvedPropertyAccesses: propertyAccessStats(propertyAccesses),
         dispatchLinks: edges.filter(edge => edge.kind === "dispatches").length, ...withoutCalls,
         productionMethodsWithoutTestPath: productionMethodsWithoutTestPath(nodes, edges,
           this.options.testPathMaxDepth ?? DEFAULT_TEST_PATH_MAX_DEPTH),
