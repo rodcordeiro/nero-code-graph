@@ -182,8 +182,14 @@ describe("MCP host cg_* tools", () => {
   });
 });
 
-/** C# checkout whose `Run` optionally consumes `consume`, publishes `publish` and runs `sql` via Dapper. */
-function flowCheckout(step: { consume?: string; publish?: string; sql?: string }): Record<string, string> {
+/**
+ * C# checkout whose `Run` optionally consumes `consume`, publishes `publish` and runs `sql` via Dapper;
+ * `vhost` sets the destination (`RabbitMqTarget.ForVHost`) of the publish/consume.
+ */
+function flowCheckout(step: { consume?: string; publish?: string; sql?: string; vhost?: string }): Record<string, string> {
+  const target = step.vhost ? `RabbitMqTarget.ForVHost("${step.vhost}")` : "";
+  const consumeArgs = target ? `, new MessageConsumerOptions { Target = ${target} }` : "";
+  const publishArgs = target ? `, ${target}` : "";
   return {
     "App.csproj": "<Project Sdk=\"Microsoft.NET.Sdk\"></Project>",
     "Flow.cs": `namespace App;
@@ -193,7 +199,7 @@ public class Flow {
   private readonly IMessagePublisher _publisher;
   private readonly IMessageConsumer _consumer;
   public async Task Run() {
-${step.consume ? `    await _consumer.ConsumeAsync("${step.consume}", Handle, ct);\n` : ""}${step.publish ? `    await _publisher.PublishAsync("${step.publish}", body);\n` : ""}${step.sql ? `    _db.Execute("${step.sql}");\n` : ""}  }
+${step.consume ? `    await _consumer.ConsumeAsync("${step.consume}", Handle${consumeArgs}, ct);\n` : ""}${step.publish ? `    await _publisher.PublishAsync("${step.publish}", body${publishArgs});\n` : ""}${step.sql ? `    _db.Execute("${step.sql}");\n` : ""}  }
   private Task Handle(ReceivedMessage m, CancellationToken ct) => Task.CompletedTask;
 }`,
   };
@@ -233,7 +239,7 @@ describe("MCP host graph set (spec 005, ADR-0007)", () => {
   });
 
   /** Writes each checkout under one temporary parent (the allowlist) and builds its artifact. */
-  async function graphSetHost(checkouts: Record<string, Record<string, string>>, options: { strictFreshness?: boolean } = {}) {
+  async function graphSetHost(checkouts: Record<string, Record<string, string>>, options: { strictFreshness?: boolean; unbuilt?: string[] } = {}) {
     const parent = mkdtempSync(join(tmpdir(), "ncg-set-"));
     parents.push(parent);
     const entries = Object.entries(checkouts).map(([repoKey, files]) => {
@@ -245,7 +251,9 @@ describe("MCP host graph set (spec 005, ADR-0007)", () => {
       return { repoKey, root };
     });
     const graphSet = openGraphSet(entries, { allowedRoots: [parent], strictFreshness: options.strictFreshness, env: {} });
-    for (const member of graphSet.members) await member.codeGraph.rebuild({ repoKey: member.repoKey, rootLabel: "." });
+    for (const member of graphSet.members) {
+      if (!options.unbuilt?.includes(member.repoKey)) await member.codeGraph.rebuild({ repoKey: member.repoKey, rootLabel: "." });
+    }
     const cg = new CodeGraph({ extractor: new FixtureExtractor(goldenPath), store: new MemoryGraphStore() });
     return { parent, h: new CodeGraphMcpHost({ codeGraph: cg, graphSet }) };
   }
@@ -368,15 +376,63 @@ describe("MCP host graph set (spec 005, ADR-0007)", () => {
       "vendas::table:PEDIDO crosses_boundary faturamento::table:PEDIDO AMBIGUOUS PEDIDO",
       "faturamento::method:Flow.cs#Run reads faturamento::table:PEDIDO",
     ]);
-    // ESTOQUE.PEDIDO only reachable through faturamento's owner-less PEDIDO: two AMBIGUOUS crossings, never VENDAS→ESTOQUE.
-    expect(pathLines(await path("estoque::method:Flow.cs#Run")).filter((l) => l.includes("crosses_boundary"))).toEqual([
-      "vendas::table:PEDIDO crosses_boundary faturamento::table:PEDIDO AMBIGUOUS PEDIDO",
-      "faturamento::table:PEDIDO crosses_boundary estoque::table:PEDIDO AMBIGUOUS PEDIDO",
-    ]);
+    // VENDAS.PEDIDO and ESTOQUE.PEDIDO never meet, not even through faturamento's owner-less PEDIDO:
+    // after a crossing the next hop must be local (no two consecutive crosses_boundary).
+    expect((await path("estoque::method:Flow.cs#Run")).payload).toEqual({ error: "path_not_found" });
 
     rewrite(join(parent, "estoque", "Flow.cs"), flowCheckout({ sql: "SELECT ID, QTD FROM ESTOQUE.PEDIDO" })["Flow.cs"]);
     expect((await path("faturamento::method:Flow.cs#Run")).payload).toEqual({ error: "graph_stale", staleRepoKeys: ["estoque"] });
     expect(pathLines(await path("faturamento::method:Flow.cs#Run", true))).toHaveLength(3);
+  });
+
+  it("queues with different destinations never connect through a third graph without destination, consistent with the indicators", async () => {
+    const { h } = await graphSetHost({
+      a: flowCheckout({ publish: "x_in", vhost: "intranet" }),
+      b: flowCheckout({ consume: "x_in", vhost: "partners" }),
+      c: flowCheckout({ publish: "x_in" }),
+    });
+    const path = async (sourceId: string, targetId: string) => JSON.parse((await h.cg_shortest_path({
+      sourceId, targetId, acrossGraphSet: true,
+    })).content[0].text);
+
+    expect((await path("a::method:Flow.cs#Run", "b::method:Flow.cs#Run")).payload).toEqual({ error: "path_not_found" });
+    expect(pathLines(await path("c::method:Flow.cs#Run", "b::method:Flow.cs#Run"))).toEqual([
+      "c::method:Flow.cs#Run publishes c::channel:x_in",
+      "c::channel:x_in crosses_boundary b::channel:partners/x_in AMBIGUOUS x_in",
+      "b::method:Flow.cs#Run consumes b::channel:partners/x_in",
+    ]);
+    const { indicators } = JSON.parse((await h.cg_list_graph_set()).content[0].text);
+    expect(indicators.publishedWithoutConsumer).toEqual([{ id: "a::channel:intranet/x_in", boundaryName: "intranet/x_in" }]);
+  });
+
+  it("shortest path across the set returns node_not_found when source or target does not exist, even when equal", async () => {
+    const { h } = await graphSetHost({ a: flowCheckout({ publish: "x_in" }), b: flowCheckout({ consume: "x_in" }) });
+    const path = async (sourceId: string, targetId: string) => JSON.parse((await h.cg_shortest_path({
+      sourceId, targetId, acrossGraphSet: true,
+    })).content[0].text).payload;
+
+    expect(await path("a::method:Flow.cs#Nada", "a::method:Flow.cs#Nada")).toEqual({ error: "node_not_found" });
+    expect(await path("a::method:Flow.cs#Run", "b::method:Flow.cs#Nada")).toEqual({ error: "node_not_found" });
+    expect(await path("a::method:Flow.cs#Run", "a::method:Flow.cs#Run")).toEqual({ hops: [] });
+  });
+
+  it("with strict freshness a member without artifact is graph_missing (not stale); allowStale skips it with exists false", async () => {
+    const { h } = await graphSetHost({
+      vendas: dapperCheckout("INSERT INTO VENDAS.PEDIDO (ID) VALUES (:id)"),
+      faturamento: dapperCheckout("SELECT ID FROM PEDIDO"),
+    }, { strictFreshness: true, unbuilt: ["faturamento"] });
+
+    const refused = JSON.parse((await h.cg_query_boundary({ boundaryName: "PEDIDO" })).content[0].text);
+    expect(refused.payload).toEqual({ error: "graph_missing", missingRepoKeys: ["faturamento"] });
+    const path = JSON.parse((await h.cg_shortest_path({
+      sourceId: "vendas::method:Repo.cs#Run", targetId: "vendas::table:PEDIDO", acrossGraphSet: true,
+    })).content[0].text);
+    expect(path.payload).toEqual({ error: "graph_missing", missingRepoKeys: ["faturamento"] });
+
+    const allowed = JSON.parse((await h.cg_query_boundary({ boundaryName: "PEDIDO", allowStale: true })).content[0].text);
+    expect(allowed.payload.points.map((p: { id: string }) => p.id)).toEqual(["vendas::table:PEDIDO"]);
+    expect(allowed.envelopes.map((e: { repoKey: string; exists: boolean }) => `${e.repoKey} ${e.exists}`))
+      .toEqual(["vendas true", "faturamento false"]);
   });
 
   it("refuses a checkout outside the allowlist, naming its repoKey", () => {

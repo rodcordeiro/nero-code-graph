@@ -61,7 +61,10 @@ export type MessagingResult = {
 type Resolved = { value: string } | { reason: UnresolvedChannelReason };
 type Context = { source: MessagingSource; method: MethodView; sources: MessagingSource[] };
 
-/** Run-time configuration reads: `IConfiguration`/options/settings members, `GetValue`, `GetSection`, env vars. */
+/**
+ * Textual fallback for run-time configuration reads (`GetValue`, `GetSection`, env vars, members of
+ * identifiers named like configuration/options/settings): used only when the receiver's type is unknown.
+ */
 const CONFIGURATION = /\b\w*(?:configuration|config|settings|options)\w*\s*(?:\??\[|\??\.)|\b(?:GetValue|GetSection|GetValueAppSetting|GetConnectionString|GetEnvironmentVariable)\b/i;
 /** Destination (vhost) factory of GrupoSonda.Framework.Messaging. */
 const DESTINATION_FACTORY = /\bForVHost\s*\(/g;
@@ -71,9 +74,12 @@ const NAMED_ARGUMENT = /^\s*([A-Za-z_]\w*)\s*:(?!:)/;
  * Find calls to publish/consume methods in method bodies and turn the queue name into a `channel`
  * node plus a `publishes`/`consumes` edge from the calling method, always `INFERRED`, with evidence on
  * the call line (ADR-0007). The name resolves from a literal, a local variable or `const`, or a
- * `const`/`static readonly` field of the own or another local class; the destination (vhost) the same
+ * `const`/`static readonly` field of the own or another local class (qualified by the class, or by
+ * namespace and class); the destination (vhost) the same
  * way, from a `ForVHost(...)` factory in the call arguments or in a local/field they name. A name that
- * does not resolve yields no node and is counted by reason (`configuration`, `parameter`, `expression`).
+ * does not resolve yields no node and is counted by reason (`configuration`, `parameter`, `expression`):
+ * the reason comes from the declared or assigned type of the receiver/field (`IConfiguration`, `IOptions<T>`
+ * and `o.Value`, a constructor parameter), and from the identifier name only when no type is known.
  *
  * Pure function: same input, same output; no I/O.
  *
@@ -145,8 +151,8 @@ function resolve(ctx: Context, span: Span, depth: number): Resolved {
   const literal = literalValue(raw);
   if (literal !== null) return literal.trim() ? { value: literal.trim() } : { reason: "expression" };
   // Constants first: a local class named `FilaSettings` is still a constant holder.
-  const fallback: Resolved = { reason: CONFIGURATION.test(masked) ? "configuration" : "expression" };
-  const ref = masked.match(/^(?:this\s*\.\s*)?(?:([A-Za-z_]\w*)\s*\.\s*)?([A-Za-z_]\w*)$/);
+  const fallback: Resolved = { reason: receiverReason(ctx, masked) ?? (CONFIGURATION.test(masked) ? "configuration" : "expression") };
+  const ref = masked.match(/^(?:this\s*\.\s*)?(?:((?:[A-Za-z_]\w*\s*\.\s*)*[A-Za-z_]\w*)\s*\.\s*)?([A-Za-z_]\w*)$/);
   if (!ref || depth > 5) return fallback;
   const [, qualifier, name] = ref;
   if (!qualifier) {
@@ -157,16 +163,90 @@ function resolve(ctx: Context, span: Span, depth: number): Resolved {
     }
     const field = constantField(source, method.owner, name);
     if (field) return resolve(ctx, field, depth + 1);
-    const assigned = fieldAssignment(source, method.owner, name);
-    return assigned && CONFIGURATION.test(source.text.slice(assigned.from, assigned.to)) ? { reason: "configuration" } : fallback;
+    return { reason: fieldReason(source, method.owner, name, false) ?? fallback.reason };
   }
+  // `Filas.Q` and `App.Shared.Filas.Q` name the same constant holder: the class is the last qualifier segment.
+  const holder = qualifier.slice(qualifier.lastIndexOf(".") + 1).trim();
   for (const s of sources) {
-    for (const cls of s.classes.filter(c => c.name === qualifier)) {
+    for (const cls of s.classes.filter(c => c.name === holder)) {
       const field = constantField(s, cls, name);
       if (field) return resolve({ ...ctx, source: s }, field, depth + 1);
     }
   }
   return fallback;
+}
+
+/** Run-time configuration types: `IConfiguration*` and `IOptions<T>`/`IOptionsMonitor<T>`/`IOptionsSnapshot<T>`. */
+const CONFIGURATION_TYPE = /^(?:global::)?(?:[A-Za-z_]\w*\s*\.\s*)*(?:IConfiguration\w*|IOptions(?:Monitor|Snapshot)?\s*<)/;
+
+/**
+ * Reason of an expression read from a member or indexer of an identifier (`x.Fila`, `x["Fila"]`),
+ * by the declared or assigned type of `x` (parameter or field), not by its name; `null` when the
+ * type is unknown (the caller falls back to the textual heuristic).
+ */
+function receiverReason(ctx: Context, masked: string): UnresolvedChannelReason | null {
+  const ident = masked.match(/^(?:this\s*\.\s*)?([A-Za-z_]\w*)\s*\??\s*[.[]/)?.[1];
+  if (!ident) return null;
+  const paramType = parameterType(ctx.method.parameters, ident);
+  if (paramType !== null) return CONFIGURATION_TYPE.test(paramType) ? "configuration" : null;
+  return fieldReason(ctx.source, ctx.method.owner, ident, true);
+}
+
+/**
+ * Reason of a non-constant field `name` of `cls`, used as the queue name (`receiver: false`) or as
+ * the receiver of a member/indexer read (`receiver: true`): `configuration` when declared with a
+ * configuration type or assigned from one (`o.Value` of an `IOptions<T>` constructor parameter, a
+ * configuration-typed parameter, a configuration read); `parameter` when assigned straight from a
+ * constructor parameter (name only); `expression` when the type is known but none of these;
+ * `null` when nothing is known about the field.
+ */
+function fieldReason(source: MessagingSource, cls: ClassView, name: string, receiver: boolean): UnresolvedChannelReason | null {
+  const declared = fieldType(source, cls, name);
+  if (declared && CONFIGURATION_TYPE.test(declared)) return "configuration";
+  const assigned = fieldAssignment(source, cls, name);
+  if (assigned) {
+    const rhs = source.text.slice(assigned.from, assigned.to).trim();
+    const params = constructorParameters(source, cls);
+    const fromParam = rhs.match(/^([A-Za-z_]\w*)\s*(?:\??\s*([.[])\s*(\w*))?/);
+    const paramType = fromParam ? parameterType(params, fromParam[1]) : null;
+    if (fromParam && paramType !== null) {
+      if (CONFIGURATION_TYPE.test(paramType)) return "configuration";
+      if (!receiver && fromParam[0].length === rhs.length && !fromParam[2]) return "parameter";
+    }
+    if (CONFIGURATION.test(rhs)) return "configuration";
+  }
+  return declared || assigned ? "expression" : null;
+}
+
+/** Declared type of field `name` in the body of `cls` (modifiers dropped), or `null`. */
+function fieldType(source: MessagingSource, cls: ClassView, name: string): string | null {
+  const body = source.text.slice(cls.bodyStart, cls.bodyEnd);
+  const re = new RegExp(String.raw`(?:^|[;{}\]])\s*(?:(?:public|private|protected|internal|static|readonly|volatile|required)\s+)*((?:global::)?[A-Za-z_][\w.]*(?:\s*<[^;{}()=]*>)?\??)\s+${name}\s*[;=]`);
+  const type = body.match(re)?.[1];
+  return type && !/^(?:return|await|new|var|const)$/.test(type) ? type : null;
+}
+
+/** Parameters of every explicit constructor of `cls`, joined as one list. */
+function constructorParameters(source: MessagingSource, cls: ClassView): string {
+  const body = source.text.slice(cls.bodyStart, cls.bodyEnd);
+  const lists: string[] = [];
+  for (const m of body.matchAll(new RegExp(String.raw`(?<!\bnew\s+)(?<![\w.])${cls.name}\s*\(`, "g"))) {
+    const open = cls.bodyStart + m.index + m[0].length - 1;
+    const close = matching(source.text, open, "(", ")");
+    if (close > open) lists.push(source.text.slice(open + 1, close));
+  }
+  return lists.join(",");
+}
+
+/** Declared type of parameter `name` in a parameter list (attributes and `this`/`ref`/`in`/`out`/`params` dropped), or `null`. */
+function parameterType(parameters: string, name: string): string | null {
+  const re = new RegExp(String.raw`^(.*?)\s*\b${name}\s*(?:=.*)?$`, "s");
+  for (const parameter of splitTopLevel(parameters)) {
+    const type = parameter.trim().match(re)?.[1]
+      ?.replace(/^(?:\[[^\]]*\]\s*)*/, "").replace(/^(?:(?:this|ref|in|out|params|scoped)\s+)*/, "").trim();
+    if (type) return type;
+  }
+  return null;
 }
 
 /**

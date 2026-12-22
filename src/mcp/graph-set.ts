@@ -72,12 +72,21 @@ export type GraphSetIndicators = {
 export type BoundaryQueryResult = {
   boundaryName: string;
   envelopes: GraphSetEnvelope[];
-  payload: { points: BoundaryPoint[]; hops: QueryHop[] } | { error: "graph_stale"; staleRepoKeys: string[] };
+  payload: { points: BoundaryPoint[]; hops: QueryHop[] } | GraphSetFreshnessError;
 };
+
+/**
+ * Set-level freshness refusal under strict freshness: `graph_missing` when a member has no artifact
+ * (checked first), `graph_stale` when a member is stale. `allowStale` lets both through: stale
+ * members are queried, missing ones skipped (envelope `exists: false`).
+ */
+export type GraphSetFreshnessError =
+  | { error: "graph_missing"; missingRepoKeys: string[] }
+  | { error: "graph_stale"; staleRepoKeys: string[] };
 
 export type SetShortestPathResult = {
   envelopes: GraphSetEnvelope[];
-  payload: { hops: QueryHop[] } | { error: "path_not_found" } | { error: "graph_stale"; staleRepoKeys: string[] };
+  payload: { hops: QueryHop[] } | { error: "path_not_found" } | { error: "node_not_found" } | GraphSetFreshnessError;
 };
 
 /** Relations that touch a boundary point: messaging and data (ADR-0007). */
@@ -238,14 +247,12 @@ export class GraphSet {
    * Who publishes, consumes, reads or writes a boundary point, in every graph of the set. Ids are
    * qualified `repoKey::nodeId`; one envelope per graph. Point provenance uses the path's match
    * (`matchBoundaryNodes`) against the points of the other graphs. Graphs without an artifact are reported
-   * (`exists: false`) and skipped. Under strict freshness any stale or missing graph refuses the
-   * whole query unless `allowStale`.
+   * (`exists: false`) and skipped. Under strict freshness a missing graph refuses the whole query
+   * with `graph_missing`, a stale one with `graph_stale`, unless `allowStale` (`GraphSetFreshnessError`).
    */
   async queryBoundary(boundaryName: string, options?: { allowStale?: boolean }): Promise<BoundaryQueryResult> {
-    const { envelopes, staleRepoKeys, docs } = await this.openAll(options);
-    if (staleRepoKeys.length > 0) {
-      return { boundaryName, envelopes, payload: { error: "graph_stale", staleRepoKeys } };
-    }
+    const { envelopes, refused, docs } = await this.openAll(options);
+    if (refused) return { boundaryName, envelopes, payload: refused };
     const matched: { repoKey: string; node: GraphNode; name: string; byName: Provenance }[] = [];
     const hops: QueryHop[] = [];
     for (const { repoKey, doc } of docs) {
@@ -288,10 +295,13 @@ export class GraphSet {
    * Shortest path over the logical union of the set's graphs (spec 005, stories 15–17). Ids are
    * qualified `repoKey::nodeId`. Boundary points (`channel`/`table`) of different graphs that match
    * (ADR-0007) are a passage, emitted as a `crosses_boundary` hop with the boundary name of the
-   * point it leaves and the match provenance; it is never persisted. With `direction: "outgoing"`
+   * point it leaves and the match provenance; it is never persisted. Two crossings are never
+   * consecutive: after one the next hop must be a local edge, so points that do not match each other
+   * never connect through a third point that matches both. With `direction: "outgoing"`
    * the walk follows data flow: edges as stored, except `consumes`/`reads`, walked only from the
    * point to the method. `direction: "both"` walks every edge in either sense. Local hops keep the
-   * stored edge; `relationFilter` limits local edges only. Freshness as in `queryBoundary`.
+   * stored edge; `relationFilter` limits local edges only. Freshness as in `queryBoundary`;
+   * `node_not_found` when the source or the target is not a node of a queried graph.
    * @throws when an id is not qualified or names a repoKey outside the set.
    */
   async shortestPath(sourceId: string, targetId: string, options?: ShortestPathOptions): Promise<SetShortestPathResult> {
@@ -299,8 +309,13 @@ export class GraphSet {
       const { repoKey } = splitQualifiedNodeId(id);
       if (!this.members.some((m) => m.repoKey === repoKey)) throw new Error(`unknown repoKey in graph set: ${repoKey}`);
     }
-    const { envelopes, staleRepoKeys, docs } = await this.openAll(options);
-    if (staleRepoKeys.length > 0) return { envelopes, payload: { error: "graph_stale", staleRepoKeys } };
+    const { envelopes, refused, docs } = await this.openAll(options);
+    if (refused) return { envelopes, payload: refused };
+    const exists = (id: string) => {
+      const { repoKey, nodeId } = splitQualifiedNodeId(id);
+      return docs.some((d) => d.repoKey === repoKey && d.doc.nodes.some((n) => n.id === nodeId));
+    };
+    if (!exists(sourceId) || !exists(targetId)) return { envelopes, payload: { error: "node_not_found" } };
 
     const both = options?.direction === "both";
     const adj = new Map<string, { next: string; hop: QueryHop }[]>();
@@ -338,22 +353,30 @@ export class GraphSet {
       }
     }
 
+    // BFS over (node, arrived by a crossing): after a crossing the next hop must be local, so two
+    // points that do not match never connect through a third that matches both (ADR-0007).
+    const state = (id: string, crossed: boolean) => `${crossed ? "x" : "l"}|${id}`;
+    const start = state(sourceId, false);
     const prev = new Map<string, { from: string; hop: QueryHop }>();
-    const queue = [sourceId];
-    const seen = new Set([sourceId]);
+    const queue: { id: string; crossed: boolean; key: string }[] = [{ id: sourceId, crossed: false, key: start }];
+    const seen = new Set([start]);
+    let reached: string | null = null;
     while (queue.length > 0) {
       const cur = queue.shift()!;
-      if (cur === targetId) break;
-      for (const { next, hop } of adj.get(cur) ?? []) {
-        if (seen.has(next)) continue;
-        seen.add(next);
-        prev.set(next, { from: cur, hop });
-        queue.push(next);
+      if (cur.id === targetId) { reached = cur.key; break; }
+      for (const { next, hop } of adj.get(cur.id) ?? []) {
+        const crossing = hop.kind === "crosses_boundary";
+        if (crossing && cur.crossed) continue;
+        const key = state(next, crossing);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        prev.set(key, { from: cur.key, hop });
+        queue.push({ id: next, crossed: crossing, key });
       }
     }
-    if (sourceId !== targetId && !prev.has(targetId)) return { envelopes, payload: { error: "path_not_found" } };
+    if (reached === null) return { envelopes, payload: { error: "path_not_found" } };
     const hops: QueryHop[] = [];
-    for (let walk = targetId; walk !== sourceId;) {
+    for (let walk = reached; walk !== start;) {
       const step = prev.get(walk)!;
       hops.unshift(step.hop);
       walk = step.from;
@@ -362,12 +385,12 @@ export class GraphSet {
   }
 
   /**
-   * Opens every member for a query: one envelope per graph, the repoKeys refused by freshness
-   * (stale under strict, or missing under strict without `allowStale`) and the documents to query.
+   * Opens every member for a query: one envelope per graph, the freshness refusal
+   * (`GraphSetFreshnessError`, `null` when none) and the documents to query.
    */
   private async openAll(options?: { allowStale?: boolean }): Promise<{
     envelopes: GraphSetEnvelope[];
-    staleRepoKeys: string[];
+    refused: GraphSetFreshnessError | null;
     docs: { repoKey: string; doc: GraphDocument }[];
   }> {
     const opened = await Promise.all(this.members.map(async ({ repoKey, codeGraph }) => {
@@ -382,10 +405,13 @@ export class GraphSet {
       extractorId: status.extractorId,
       extractorVersion: status.extractorVersion,
     }));
-    const staleRepoKeys = opened
-      .filter(({ view }) => (view && "error" in view) || (!view && this.strictFreshness && !options?.allowStale))
-      .map((o) => o.repoKey);
+    const missingRepoKeys = this.strictFreshness && !options?.allowStale
+      ? opened.filter(({ view }) => !view).map((o) => o.repoKey) : [];
+    const staleRepoKeys = opened.filter(({ view }) => view && "error" in view).map((o) => o.repoKey);
+    const refused: GraphSetFreshnessError | null = missingRepoKeys.length > 0
+      ? { error: "graph_missing", missingRepoKeys }
+      : staleRepoKeys.length > 0 ? { error: "graph_stale", staleRepoKeys } : null;
     const docs = opened.flatMap(({ repoKey, view }) => (view && "doc" in view ? [{ repoKey, doc: view.doc }] : []));
-    return { envelopes, staleRepoKeys, docs };
+    return { envelopes, refused, docs };
   }
 }

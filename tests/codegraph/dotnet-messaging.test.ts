@@ -104,6 +104,57 @@ describe("dotnet-ast mensageria (spec 005, fatia 2)", () => {
     });
   });
 
+  it("constante qualificada pelo namespace resolve como a qualificada só pela classe", async () => {
+    const cg = await graph({
+      "Shared/Filas.cs": `namespace App.Shared;
+public static class Filas {
+  public const string Q2 = "q_ns";
+}`,
+      "Api/P.cs": `namespace App.Api;
+public class P {
+  private readonly IMessagePublisher _p;
+  public async Task Ns() {
+    await _p.PublishAsync(App.Shared.Filas.Q2, body);
+  }
+}`,
+    });
+
+    expect(await messaging(cg, "method:Api/P.cs#Ns")).toEqual(["publishes INFERRED channel:q_ns 5"]);
+    expect((await cg.status()).quality?.unresolvedChannels?.expression.count).toBe(0);
+  });
+
+  it("motivo de unresolvedChannels vem do tipo/atribuição do campo: IOptions<T>.Value → configuration, parâmetro do construtor → parameter", async () => {
+    const cg = await graph({
+      "Api/P.cs": `namespace App.Api;
+public class P {
+  private readonly IMessagePublisher _p;
+  private readonly string _fila;
+  private readonly MyOptions _opts;
+  private readonly Pedido _optionsPedido;
+  public P(string fila, IOptions<MyOptions> o, Pedido pedido) {
+    _fila = fila;
+    _opts = o.Value;
+    _optionsPedido = pedido;
+  }
+  public async Task CtorParam() {
+    await _p.PublishAsync(_fila, body);
+  }
+  public async Task Opt() {
+    await _p.PublishAsync(_opts.Fila, body);
+  }
+  public async Task NomeEnganoso() {
+    await _p.PublishAsync(_optionsPedido.Fila, body);
+  }
+}`,
+    });
+
+    expect((await cg.status()).quality?.unresolvedChannels).toEqual({
+      configuration: { count: 1, sampleIds: ["method:Api/P.cs#Opt"] },
+      parameter: { count: 1, sampleIds: ["method:Api/P.cs#CtorParam"] },
+      expression: { count: 1, sampleIds: ["method:Api/P.cs#NomeEnganoso"] },
+    });
+  });
+
   it("método configurado na opção do extrator também publica", async () => {
     const cg = await graphWithWrapper({
       "Fila.cs": `namespace App;
