@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -182,6 +182,30 @@ describe("MCP host cg_* tools", () => {
   });
 });
 
+/** C# checkout whose `Run` optionally consumes `consume`, publishes `publish` and runs `sql` via Dapper. */
+function flowCheckout(step: { consume?: string; publish?: string; sql?: string }): Record<string, string> {
+  return {
+    "App.csproj": "<Project Sdk=\"Microsoft.NET.Sdk\"></Project>",
+    "Flow.cs": `namespace App;
+using Dapper;
+public class Flow {
+  private readonly IDbConnection _db;
+  private readonly IMessagePublisher _publisher;
+  private readonly IMessageConsumer _consumer;
+  public async Task Run() {
+${step.consume ? `    await _consumer.ConsumeAsync("${step.consume}", Handle, ct);\n` : ""}${step.publish ? `    await _publisher.PublishAsync("${step.publish}", body);\n` : ""}${step.sql ? `    _db.Execute("${step.sql}");\n` : ""}  }
+  private Task Handle(ReceivedMessage m, CancellationToken ct) => Task.CompletedTask;
+}`,
+  };
+}
+
+/** Path hops as `from kind to [provenance boundaryName]` for crossings, `from kind to` otherwise. */
+function pathLines(body: { payload: { hops: { from: string; to: string; kind: string; provenance: string; boundaryName?: string }[] } }): string[] {
+  return body.payload.hops.map((hop) => hop.kind === "crosses_boundary"
+    ? `${hop.from} ${hop.kind} ${hop.to} ${hop.provenance} ${hop.boundaryName}`
+    : `${hop.from} ${hop.kind} ${hop.to}`);
+}
+
 /** C# checkout with one Dapper repository method (`sql` runs through `_db.Execute`). */
 function dapperCheckout(sql: string): Record<string, string> {
   return {
@@ -193,6 +217,13 @@ public class Repo {
   public void Run() { _db.Execute("${sql}"); }
 }`,
   };
+}
+
+/** Rewrites a source with a later mtime: the dotnet fingerprint is path + mtime, so a same-tick write would go unseen. */
+function rewrite(path: string, source: string): void {
+  writeFileSync(path, source);
+  const later = new Date(Date.now() + 60_000);
+  utimesSync(path, later, later);
 }
 
 describe("MCP host graph set (spec 005, ADR-0007)", () => {
@@ -262,6 +293,57 @@ describe("MCP host graph set (spec 005, ADR-0007)", () => {
     ]);
   });
 
+  it("shortest path across the set: publisher in A to reader in C through a queue and a table, two crosses_boundary hops", async () => {
+    const { parent, h } = await graphSetHost({
+      a: flowCheckout({ publish: "x_in" }),
+      b: flowCheckout({ consume: "x_in", sql: "INSERT INTO PEDIDO (ID) VALUES (:id)" }),
+      c: flowCheckout({ sql: "SELECT ID FROM PEDIDO" }),
+    });
+    expect(z.object(pathSchema).safeParse({ sourceId: "a", targetId: "b", acrossGraphSet: true }).success).toBe(true);
+
+    const res = await h.cg_shortest_path({ sourceId: "a::method:Flow.cs#Run", targetId: "c::method:Flow.cs#Run", acrossGraphSet: true });
+    const text = res.content[0].text;
+    expect(text).not.toContain(parent);
+    expect(text).not.toContain(parent.replace(/\\/g, "/"));
+    const body = JSON.parse(text);
+    expect(body.envelopes.map((e: { repoKey: string; stale: boolean }) => `${e.repoKey} ${e.stale}`))
+      .toEqual(["a false", "b false", "c false"]);
+    expect(pathLines(body)).toEqual([
+      "a::method:Flow.cs#Run publishes a::channel:x_in",
+      "a::channel:x_in crosses_boundary b::channel:x_in INFERRED x_in",
+      "b::method:Flow.cs#Run consumes b::channel:x_in",
+      "b::method:Flow.cs#Run writes b::table:PEDIDO",
+      "b::table:PEDIDO crosses_boundary c::table:PEDIDO INFERRED PEDIDO",
+      "c::method:Flow.cs#Run reads c::table:PEDIDO",
+    ]);
+  });
+
+  it("table crossing is AMBIGUOUS with an owner on one side only, never matches different owners, and honors strict freshness", async () => {
+    const { parent, h } = await graphSetHost({
+      vendas: flowCheckout({ sql: "INSERT INTO VENDAS.PEDIDO (ID) VALUES (:id)" }),
+      faturamento: flowCheckout({ sql: "SELECT ID FROM PEDIDO" }),
+      estoque: flowCheckout({ sql: "SELECT ID FROM ESTOQUE.PEDIDO" }),
+    }, { strictFreshness: true });
+    const path = async (targetId: string, allowStale?: boolean) => JSON.parse((await h.cg_shortest_path({
+      sourceId: "vendas::method:Flow.cs#Run", targetId, acrossGraphSet: true, allowStale,
+    })).content[0].text);
+
+    expect(pathLines(await path("faturamento::method:Flow.cs#Run"))).toEqual([
+      "vendas::method:Flow.cs#Run writes vendas::table:PEDIDO",
+      "vendas::table:PEDIDO crosses_boundary faturamento::table:PEDIDO AMBIGUOUS PEDIDO",
+      "faturamento::method:Flow.cs#Run reads faturamento::table:PEDIDO",
+    ]);
+    // ESTOQUE.PEDIDO only reachable through faturamento's owner-less PEDIDO: two AMBIGUOUS crossings, never VENDAS→ESTOQUE.
+    expect(pathLines(await path("estoque::method:Flow.cs#Run")).filter((l) => l.includes("crosses_boundary"))).toEqual([
+      "vendas::table:PEDIDO crosses_boundary faturamento::table:PEDIDO AMBIGUOUS PEDIDO",
+      "faturamento::table:PEDIDO crosses_boundary estoque::table:PEDIDO AMBIGUOUS PEDIDO",
+    ]);
+
+    rewrite(join(parent, "estoque", "Flow.cs"), flowCheckout({ sql: "SELECT ID, QTD FROM ESTOQUE.PEDIDO" })["Flow.cs"]);
+    expect((await path("faturamento::method:Flow.cs#Run")).payload).toEqual({ error: "graph_stale", staleRepoKeys: ["estoque"] });
+    expect(pathLines(await path("faturamento::method:Flow.cs#Run", true))).toHaveLength(3);
+  });
+
   it("refuses a checkout outside the allowlist, naming its repoKey", () => {
     const allowed = mkdtempSync(join(tmpdir(), "ncg-set-allowed-"));
     const outside = mkdtempSync(join(tmpdir(), "ncg-set-outside-"));
@@ -275,7 +357,7 @@ describe("MCP host graph set (spec 005, ADR-0007)", () => {
       vendas: dapperCheckout("INSERT INTO VENDAS.PEDIDO (ID) VALUES (:id)"),
       faturamento: dapperCheckout("SELECT ID FROM PEDIDO"),
     }, { strictFreshness: true });
-    writeFileSync(join(parent, "faturamento", "Repo.cs"), dapperCheckout("SELECT ID, STATUS FROM PEDIDO")["Repo.cs"]);
+    rewrite(join(parent, "faturamento", "Repo.cs"), dapperCheckout("SELECT ID, STATUS FROM PEDIDO")["Repo.cs"]);
 
     const refused = JSON.parse((await h.cg_query_boundary({ boundaryName: "PEDIDO" })).content[0].text);
     expect(refused.payload).toEqual({ error: "graph_stale", staleRepoKeys: ["faturamento"] });

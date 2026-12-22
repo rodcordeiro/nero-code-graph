@@ -84,7 +84,7 @@ export function createMcpServer(options: McpHostOptions): McpServer {
   server.registerTool(
     "cg_shortest_path",
     {
-      description: "Shortest path between two node ids: directed by default; direction both walks edges in either sense (column-to-column lineage via reads/writes/maps_to); optional relationFilter.",
+      description: "Shortest path between two node ids: directed by default; direction both walks edges in either sense (column-to-column lineage via reads/writes/maps_to); optional relationFilter. acrossGraphSet (with NCG_GRAPH_SET) walks the graph set: qualified ids repoKey::nodeId, crosses_boundary hops at matched queues/tables, one envelope per graph.",
       inputSchema: pathSchema,
       annotations: { readOnlyHint: true },
     },

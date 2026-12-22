@@ -171,6 +171,8 @@ export class CodeGraphMcpHost {
   /**
    * Shortest path between two node ids. `direction: "both"` walks edges in either sense (lineage
    * through `reads`/`writes`); hops keep the stored edge. `relationFilter` limits the edge kinds.
+   * `acrossGraphSet` walks the graph set (qualified ids, `crosses_boundary` hops, one envelope per
+   * graph); without it the bound checkout is queried as before.
    */
   async cg_shortest_path(args: {
     sourceId: string;
@@ -178,8 +180,17 @@ export class CodeGraphMcpHost {
     direction?: "outgoing" | "both";
     relationFilter?: EdgeKind[];
     allowStale?: boolean;
+    acrossGraphSet?: boolean;
   }) {
+    if (args.acrossGraphSet && !this.graphSet) return errorResult("graph_set_not_configured");
     try {
+      if (args.acrossGraphSet && this.graphSet) {
+        return jsonResult(await this.graphSet.shortestPath(args.sourceId, args.targetId, {
+          direction: args.direction,
+          relationFilter: args.relationFilter,
+          allowStale: args.allowStale,
+        }));
+      }
       return jsonResult(
         await this.cg.shortestPath(args.sourceId, args.targetId, {
           direction: args.direction,
@@ -261,4 +272,8 @@ export const pathSchema = {
     .describe("outgoing (default) = directed; both = walk edges in either sense (data lineage), hops keep the stored edge."),
   relationFilter: relationFilterSchema,
   allowStale: z.boolean().optional(),
+  acrossGraphSet: z
+    .boolean()
+    .optional()
+    .describe("Walk the graph set (NCG_GRAPH_SET): ids repoKey::nodeId, crosses_boundary hops at matched queues/tables, one envelope per graph."),
 };

@@ -12,7 +12,7 @@ Disclosed from [SKILL.md](SKILL.md). Single source for tool shapes and env.
 | `cg_query_graph` | Keyword / NL-ish question → matched nodes + related hops (optional `relationFilter` on hops, `attributeFilter`, `testCodeFilter`) | No |
 | `cg_get_node` | One **Node** by id | No |
 | `cg_get_neighbors` | 1-hop **Edges** (`direction`, `relationFilter`, `provenanceFilter`, `attributeFilter`, `testCodeFilter`) | No |
-| `cg_shortest_path` | Shortest path `sourceId` → `targetId`; `direction` `outgoing` (default, directed) or `both` (walks edges in either sense, hops keep the stored `from`/`to`), optional `relationFilter` | No |
+| `cg_shortest_path` | Shortest path `sourceId` → `targetId`; `direction` `outgoing` (default, directed) or `both` (walks edges in either sense, hops keep the stored `from`/`to`), optional `relationFilter`; `acrossGraphSet: true` walks the graph set (qualified ids `repoKey::nodeId`, `crosses_boundary` hops at matched queues/tables, `consumes`/`reads` walked point → method) | No |
 
 Shared query arg: `allowStale` (boolean). Required when `NCG_STRICT_FRESHNESS=true` and the graph is stale.
 
