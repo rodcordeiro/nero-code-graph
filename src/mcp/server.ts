@@ -1,5 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
+  boundarySchema,
   CodeGraphMcpHost,
   generateSchema,
   neighborsSchema,
@@ -89,6 +90,28 @@ export function createMcpServer(options: McpHostOptions): McpServer {
     },
     async (args) => host.cg_shortest_path(args),
   );
+
+  if (options.graphSet) {
+    server.registerTool(
+      "cg_list_graph_set",
+      {
+        description: "List the graphs of the configured graph set (NCG_GRAPH_SET): repoKey, exists, stale, fingerprint, extractor version, schemaVersion.",
+        inputSchema: {},
+        annotations: { readOnlyHint: true },
+      },
+      async () => host.cg_list_graph_set(),
+    );
+
+    server.registerTool(
+      "cg_query_boundary",
+      {
+        description: "Who publishes, consumes, reads or writes a boundary point (table NAME or queue destino/nome) in every graph of the set. Ids qualified repoKey::nodeId; one envelope per graph; strict freshness refuses when any graph is stale unless allowStale.",
+        inputSchema: boundarySchema,
+        annotations: { readOnlyHint: true },
+      },
+      async (args) => host.cg_query_boundary(args),
+    );
+  }
 
   return server;
 }

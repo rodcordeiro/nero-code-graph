@@ -494,6 +494,21 @@ export class CodeGraph {
     };
   }
 
+  /**
+   * Loaded document with its trust envelope, for queries composed outside this class (graph set,
+   * ADR-0007). `null` when no document exists; `graph_stale` under strict freshness unless
+   * `allowStale`, as every other query.
+   */
+  async openForQuery(
+    options?: QueryOptions,
+  ): Promise<{ envelope: QueryEnvelope; doc: GraphDocument } | { envelope: QueryEnvelope; error: "graph_stale" } | null> {
+    const doc = await this.store.read();
+    if (!doc) return null;
+    const envelope = await this.envelope(doc);
+    if (this.refuseIfStale(envelope, options?.allowStale)) return { envelope, error: "graph_stale" };
+    return { envelope, doc };
+  }
+
   private async requireDoc(): Promise<GraphDocument> {
     const doc = await this.store.read();
     if (!doc) {

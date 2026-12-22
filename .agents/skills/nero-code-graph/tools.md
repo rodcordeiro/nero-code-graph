@@ -242,6 +242,7 @@ Freshness records the sources and extractor, not completeness of language covera
 | `NCG_REPO_KEY` | repoKey in status/list |
 | `NCG_GIT_COMMIT` | HEAD stamped on rebuild; drift → `stale` |
 | `NCG_STRICT_FRESHNESS` | Refuse stale queries unless `allowStale` |
+| `NCG_GRAPH_SET` | Optional graph-set JSON `[{ "repoKey", "root" }]` → `cg_list_graph_set`, `cg_query_boundary` (ADR-0007) |
 | `NCG_KNOWLEDGE_ROOT` + `NCG_MIRROR_BLOB_ROOT` | Enable dual-write mirror |
 | `NCG_KNOWLEDGE_MANIFEST_PATH` | Manifest path under KR |
 | `NCG_EXTRACTOR` | Force: `fixture` \| `typescript` \| `php` \| `dotnet`. Else host picks from bound-root signals (TS / PHP / .NET manifests + extensions). Tie-break: typescript > php > dotnet |

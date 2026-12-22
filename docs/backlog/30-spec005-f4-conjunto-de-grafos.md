@@ -4,8 +4,24 @@
 
 **Blocked by:** 27.
 
-**Status:** ready-for-agent
+**Status:** done
 
-- [ ] Seam: testes do host carregando 2–3 checkouts temporários com `repoKey` diferentes (fontes C# com tabelas via Dapper bastam; canais entram quando o 28 estiver na base).
-- [ ] Checkout fora da allowlist recusado; tools atuais sem conjunto iguais; nenhuma resposta com caminho absoluto; stale + strict recusa.
-- [ ] `npm test` e typecheck verdes.
+- [x] Seam: testes do host carregando 2–3 checkouts temporários com `repoKey` diferentes (fontes C# com tabelas via Dapper bastam; canais entram quando o 28 estiver na base).
+- [x] Checkout fora da allowlist recusado; tools atuais sem conjunto iguais; nenhuma resposta com caminho absoluto; stale + strict recusa.
+- [x] `npm test` e typecheck verdes.
+
+## Notas de entrega
+
+- Módulo `src/mcp/graph-set.ts`: `readGraphSetFile` (valida o JSON: não vazio, `repoKey` único e sem `::`), `openGraphSet` (cada `root` passa por `ProjectArtifactStore` → allowlist + realpath; extrator por `resolveExtractor` do próprio root) e `GraphSet` (`list`, `queryBoundary`). O ticket 31 monta o `shortestPath` entre grafos sobre `GraphSet.members` e `CodeGraph.openForQuery`.
+- `CodeGraph.openForQuery(options)` (público, novo): documento + envelope, ou `graph_stale` sob strict freshness; `null` sem artefato.
+- **Tools novas** (expostas só com `NCG_GRAPH_SET`; sem a env a lista e o comportamento das tools atuais não mudam):
+  - `cg_list_graph_set` → `{ graphs: [{ repoKey, exists, stale, sourceFingerprint, extractorId, extractorVersion, schemaVersion }] }`;
+  - `cg_query_boundary { boundaryName, allowStale? }` → `{ boundaryName, envelopes: [por grafo], payload: { points, hops } }`, ids `repoKey::nodeId`, hops `publishes`/`consumes`/`reads`/`writes` cujo destino é o ponto.
+- Strict freshness: algum grafo stale (ou sem artefato) → `{ error: "graph_stale", staleRepoKeys }` com os envelopes; `allowStale` libera. Sem strict, grafo sem artefato aparece com `exists: false` e é pulado.
+- Nenhuma resposta traz o `root`: só `repoKey` e caminhos relativos da evidência. O erro de allowlist sai na inicialização (stderr), nomeando o `repoKey`.
+- **Desvios / limites:**
+  - `boundaryName` ausente em `table` (ticket 29 ainda fora da base): cai no id sem o prefixo `table:` (mesmo valor pelo ADR-0007). Testes usam só tabelas Dapper; canais entram quando o 28 estiver na base.
+  - Casamento por nome sem distinção de maiúsculas; `AMBIGUOUS` só quando um lado tem destino (`destino/nome`) e o outro não. Owner de tabela vem como campo do ponto, sem afetar a proveniência da consulta (o hop `crosses_boundary` com owner é do 31).
+  - O envelope do conjunto usa o `repoKey` do conjunto (não o `target.repoKey` do artefato) e acrescenta `exists`, `extractorId`, `extractorVersion`.
+  - Sem tool de rebuild por membro do conjunto: cada checkout gera o próprio artefato (sessão própria ou `cg_generate_graph`).
+  - Doc mínima: `NCG_GRAPH_SET` em `runtime.md` e `tools.md` da skill.

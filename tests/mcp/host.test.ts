@@ -1,6 +1,8 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   CodeGraph,
   FixtureExtractor,
@@ -9,6 +11,7 @@ import {
 import { DotnetAstExtractor } from "../../src/extractors/dotnet-ast-extractor.js";
 import { z } from "zod";
 import { CodeGraphMcpHost, neighborsSchema, pathSchema, querySchema } from "../../src/mcp/host.js";
+import { openGraphSet } from "../../src/mcp/graph-set.js";
 
 const goldenPath = join(
   dirname(fileURLToPath(import.meta.url)),
@@ -176,5 +179,112 @@ describe("MCP host cg_* tools", () => {
       ambiguousCallPercent: expect.any(Number),
       interfaceMethodsWithoutImplementation: { count: expect.any(Number), sampleIds: expect.any(Array) },
     });
+  });
+});
+
+/** C# checkout with one Dapper repository method (`sql` runs through `_db.Execute`). */
+function dapperCheckout(sql: string): Record<string, string> {
+  return {
+    "App.csproj": "<Project Sdk=\"Microsoft.NET.Sdk\"></Project>",
+    "Repo.cs": `namespace App;
+using Dapper;
+public class Repo {
+  private readonly IDbConnection _db;
+  public void Run() { _db.Execute("${sql}"); }
+}`,
+  };
+}
+
+describe("MCP host graph set (spec 005, ADR-0007)", () => {
+  const parents: string[] = [];
+  afterEach(() => {
+    for (const dir of parents.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** Writes each checkout under one temporary parent (the allowlist) and builds its artifact. */
+  async function graphSetHost(checkouts: Record<string, Record<string, string>>, options: { strictFreshness?: boolean } = {}) {
+    const parent = mkdtempSync(join(tmpdir(), "ncg-set-"));
+    parents.push(parent);
+    const entries = Object.entries(checkouts).map(([repoKey, files]) => {
+      const root = join(parent, repoKey);
+      for (const [name, source] of Object.entries(files)) {
+        mkdirSync(dirname(join(root, name)), { recursive: true });
+        writeFileSync(join(root, name), source);
+      }
+      return { repoKey, root };
+    });
+    const graphSet = openGraphSet(entries, { allowedRoots: [parent], strictFreshness: options.strictFreshness, env: {} });
+    for (const member of graphSet.members) await member.codeGraph.rebuild({ repoKey: member.repoKey, rootLabel: "." });
+    const cg = new CodeGraph({ extractor: new FixtureExtractor(goldenPath), store: new MemoryGraphStore() });
+    return { parent, h: new CodeGraphMcpHost({ codeGraph: cg, graphSet }) };
+  }
+
+  it("lists every graph of the set with repoKey, freshness, fingerprint and extractor version, without absolute paths", async () => {
+    const { parent, h } = await graphSetHost({
+      vendas: dapperCheckout("INSERT INTO VENDAS.PEDIDO (ID) VALUES (:id)"),
+      faturamento: dapperCheckout("SELECT ID FROM PEDIDO"),
+    });
+    expect(h.listToolNames()).toEqual(expect.arrayContaining(["cg_list_graph_set", "cg_query_boundary"]));
+
+    const res = await h.cg_list_graph_set();
+    const text = res.content[0].text;
+    expect(text).not.toContain(parent);
+    expect(text).not.toContain(parent.replace(/\\/g, "/"));
+    const version = new DotnetAstExtractor({ boundRoot: parent }).version;
+    expect(JSON.parse(text).graphs).toEqual([
+      { repoKey: "vendas", exists: true, stale: false, sourceFingerprint: expect.any(String), extractorId: "dotnet-ast", extractorVersion: version, schemaVersion: 2 },
+      { repoKey: "faturamento", exists: true, stale: false, sourceFingerprint: expect.any(String), extractorId: "dotnet-ast", extractorVersion: version, schemaVersion: 2 },
+    ]);
+  });
+
+  it("queries a boundary point in every graph: qualified ids, data hops per graph and one envelope per graph", async () => {
+    const { parent, h } = await graphSetHost({
+      vendas: dapperCheckout("INSERT INTO VENDAS.PEDIDO (ID) VALUES (:id)"),
+      faturamento: dapperCheckout("SELECT ID FROM PEDIDO"),
+      cadastro: dapperCheckout("SELECT ID FROM CLIENTE"),
+    });
+
+    const res = await h.cg_query_boundary({ boundaryName: "pedido" });
+    const text = res.content[0].text;
+    expect(text).not.toContain(parent);
+    expect(text).not.toContain(parent.replace(/\\/g, "/"));
+    const body = JSON.parse(text);
+    expect(body.envelopes.map((e: { repoKey: string; stale: boolean }) => `${e.repoKey} ${e.stale}`))
+      .toEqual(["vendas false", "faturamento false", "cadastro false"]);
+    expect(body.payload.points).toEqual([
+      { id: "vendas::table:PEDIDO", kind: "table", boundaryName: "PEDIDO", owner: "VENDAS", provenance: "INFERRED" },
+      { id: "faturamento::table:PEDIDO", kind: "table", boundaryName: "PEDIDO", provenance: "INFERRED" },
+    ]);
+    expect(body.payload.hops.map((hop: { from: string; to: string; kind: string; evidence: { file: string } }) =>
+      `${hop.from} ${hop.kind} ${hop.to} ${hop.evidence.file}`)).toEqual([
+      "vendas::method:Repo.cs#Run writes vendas::table:PEDIDO Repo.cs",
+      "faturamento::method:Repo.cs#Run reads faturamento::table:PEDIDO Repo.cs",
+    ]);
+  });
+
+  it("refuses a checkout outside the allowlist, naming its repoKey", () => {
+    const allowed = mkdtempSync(join(tmpdir(), "ncg-set-allowed-"));
+    const outside = mkdtempSync(join(tmpdir(), "ncg-set-outside-"));
+    parents.push(allowed, outside);
+    expect(() => openGraphSet([{ repoKey: "fora", root: outside }], { allowedRoots: [allowed], env: {} }))
+      .toThrow(/graph set checkout 'fora' refused: bound root not in allowlist/);
+  });
+
+  it("with strict freshness refuses the set when any graph is stale, unless allowStale", async () => {
+    const { parent, h } = await graphSetHost({
+      vendas: dapperCheckout("INSERT INTO VENDAS.PEDIDO (ID) VALUES (:id)"),
+      faturamento: dapperCheckout("SELECT ID FROM PEDIDO"),
+    }, { strictFreshness: true });
+    writeFileSync(join(parent, "faturamento", "Repo.cs"), dapperCheckout("SELECT ID, STATUS FROM PEDIDO")["Repo.cs"]);
+
+    const refused = JSON.parse((await h.cg_query_boundary({ boundaryName: "PEDIDO" })).content[0].text);
+    expect(refused.payload).toEqual({ error: "graph_stale", staleRepoKeys: ["faturamento"] });
+    expect(refused.envelopes.map((e: { repoKey: string; stale: boolean }) => `${e.repoKey} ${e.stale}`))
+      .toEqual(["vendas false", "faturamento true"]);
+
+    const allowed = JSON.parse((await h.cg_query_boundary({ boundaryName: "PEDIDO", allowStale: true })).content[0].text);
+    expect(allowed.payload.points.map((p: { id: string }) => p.id)).toEqual(["vendas::table:PEDIDO", "faturamento::table:PEDIDO"]);
+    const listed = JSON.parse((await h.cg_list_graph_set()).content[0].text).graphs;
+    expect(listed.map((g: { repoKey: string; stale: boolean }) => `${g.repoKey} ${g.stale}`)).toEqual(["vendas false", "faturamento true"]);
   });
 });

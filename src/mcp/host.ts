@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { MAX_QUERY_LIMIT, type AttributeFilter, type CodeGraph, type TestCodeFilter } from "../codegraph/code-graph.js";
 import type { EdgeKind, Provenance } from "../contracts/types.js";
+import type { GraphSet } from "./graph-set.js";
 
 export type McpHostOptions = {
   codeGraph: CodeGraph;
@@ -8,6 +9,8 @@ export type McpHostOptions = {
   enableMutations?: boolean;
   defaultRepoKey?: string;
   defaultRootLabel?: string;
+  /** Graph set from `NCG_GRAPH_SET` (ADR-0007). Absent → single checkout, set tools not exposed. */
+  graphSet?: GraphSet;
 };
 
 function jsonResult(data: unknown) {
@@ -31,12 +34,14 @@ export class CodeGraphMcpHost {
   private readonly enableMutations: boolean;
   private readonly defaultRepoKey: string;
   private readonly defaultRootLabel: string;
+  private readonly graphSet?: GraphSet;
 
   constructor(options: McpHostOptions) {
     this.cg = options.codeGraph;
     this.enableMutations = options.enableMutations ?? false;
     this.defaultRepoKey = options.defaultRepoKey ?? "local";
     this.defaultRootLabel = options.defaultRootLabel ?? ".";
+    this.graphSet = options.graphSet;
   }
 
   listToolNames(): string[] {
@@ -48,7 +53,27 @@ export class CodeGraphMcpHost {
       "cg_get_node",
       "cg_get_neighbors",
       "cg_shortest_path",
+      ...(this.graphSet ? ["cg_list_graph_set", "cg_query_boundary"] : []),
     ];
+  }
+
+  /** Lists the graphs of the set (repoKey, existence, freshness, fingerprint, extractor version). */
+  async cg_list_graph_set() {
+    if (!this.graphSet) return errorResult("graph_set_not_configured");
+    return jsonResult({ graphs: await this.graphSet.list() });
+  }
+
+  /**
+   * Who publishes, consumes, reads or writes a boundary point (`boundaryName`) in every graph of
+   * the set: qualified ids `repoKey::nodeId`, one envelope per graph, strict freshness per set.
+   */
+  async cg_query_boundary(args: { boundaryName: string; allowStale?: boolean }) {
+    if (!this.graphSet) return errorResult("graph_set_not_configured");
+    try {
+      return jsonResult(await this.graphSet.queryBoundary(args.boundaryName, { allowStale: args.allowStale }));
+    } catch (e) {
+      return errorResult(e instanceof Error ? e.message : String(e));
+    }
   }
 
   async cg_generate_graph(args: {
@@ -202,6 +227,12 @@ export const querySchema = {
   testCodeFilter: testCodeFilterSchema,
   attributeFilter: attributeFilterSchema,
   relationFilter: relationFilterSchema,
+};
+
+export const boundarySchema = {
+  boundaryName: z.string().min(1).max(512)
+    .describe("Boundary name: table NAME (owner apart) or queue destino/nome or nome; case-insensitive."),
+  allowStale: z.boolean().optional(),
 };
 
 export const nodeSchema = {

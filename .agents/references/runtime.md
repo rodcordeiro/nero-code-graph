@@ -17,6 +17,7 @@
 | `NCG_REPO_KEY` | repoKey in status/list |
 | `NCG_GIT_COMMIT` | Optional HEAD for stale checks (stamped on rebuild) |
 | `NCG_STRICT_FRESHNESS` | `true` → queries refuse when stale unless `allowStale` |
+| `NCG_GRAPH_SET` | Opcional: JSON `[{ "repoKey", "root" }]`; cada root passa pela allowlist; expõe `cg_list_graph_set` / `cg_query_boundary` (ADR-0007) |
 | `NCG_KNOWLEDGE_ROOT` | Optional KR root; with `NCG_MIRROR_BLOB_ROOT` enables dual write |
 | `NCG_MIRROR_BLOB_ROOT` | Opaque GraphDocument root **outside** KR (Q13) |
 | `NCG_KNOWLEDGE_MANIFEST_PATH` | Relative Manifest path under KR (default `knowledge/projects/local/code-graph.manifest.json`) |

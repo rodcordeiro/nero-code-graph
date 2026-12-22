@@ -3,6 +3,7 @@ import { CodeGraph } from "../codegraph/index.js";
 import { ProjectArtifactStore, DualGraphStore, KnowledgeMirrorStore } from "../store/index.js";
 import { createMcpServer } from "./server.js";
 import { resolveExtractor } from "./resolve-extractor.js";
+import { openGraphSet, readGraphSetFile } from "./graph-set.js";
 
 async function main() {
   const boundRoot = process.env.NCG_BOUND_ROOT ?? process.cwd();
@@ -32,26 +33,34 @@ async function main() {
         )
       : projectStore;
 
+  const strictFreshness = process.env.NCG_STRICT_FRESHNESS === "true";
   const resolved = resolveExtractor({ boundRoot });
   const codeGraph = new CodeGraph({
     extractor: resolved.extractor,
     store,
     backend: "project_artifact",
     currentGitCommit: process.env.NCG_GIT_COMMIT,
-    strictFreshness: process.env.NCG_STRICT_FRESHNESS === "true",
+    strictFreshness,
   });
+
+  // Optional graph set (ADR-0007): every root goes through the same allowlist; fails closed.
+  const graphSetPath = process.env.NCG_GRAPH_SET;
+  const graphSet = graphSetPath
+    ? openGraphSet(readGraphSetFile(graphSetPath), { allowedRoots: allowed, strictFreshness })
+    : undefined;
 
   const server = createMcpServer({
     codeGraph,
     enableMutations,
     defaultRepoKey: process.env.NCG_REPO_KEY ?? "local",
     defaultRootLabel: boundRoot,
+    graphSet,
   });
 
   const transport = new StdioServerTransport();
   await server.connect(transport);
   console.error(
-    `nero-code-graph MCP stdio (mutations=${enableMutations}) root=${boundRoot} extractor=${resolved.extractor.id} language=${resolved.language} reason=${resolved.reason}`,
+    `nero-code-graph MCP stdio (mutations=${enableMutations}) root=${boundRoot} extractor=${resolved.extractor.id} language=${resolved.language} reason=${resolved.reason} graphSet=${graphSet ? graphSet.members.length : 0}`,
   );
 }
 
