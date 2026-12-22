@@ -4,7 +4,8 @@ Tipos canônicos: `src/contracts/`. Golden: `fixtures/minimal/graph.golden.json`
 
 ## GraphDocument (schemaVersion 2)
 
-- **v2** ([ADR-0006](../../docs/ADRs/0006-schema-v2-nos-de-dados.md)): tipos de nó `property`, `table`, `column`; relações `reads`, `writes`, `maps_to`. Os três extratores emitem v2; o `CodeGraph` lê v1 e v2.
+- **v2** ([ADR-0006](../../docs/ADRs/0006-schema-v2-nos-de-dados.md)): tipos de nó `property`, `table`, `column`; relações `reads`, `writes`, `maps_to`; `contains` também liga classe → propriedade e tabela → coluna. Os três extratores emitem v2 (só o `dotnet-ast` ≥ 0.5.0 produz nós de dados); o `CodeGraph` lê v1 e v2. Garantias das relações novas em [Dados](#dados-propriedades-tabelas-e-colunas-net-dotnet-ast--050).
+- **Consumidor v1** (_hipótese_ a confirmar no nero-core): ignorar tipos de nó e relações desconhecidos ou reconstruir; nenhum consumidor deve falhar por um tipo desconhecido.
 
 - **Identidade:** `target.repoKey` / `rootLabel`; nunca caminho absoluto da máquina. `location.file` é relativo ao bound root, com `/`.
 - **`Node.id`** = `kind:relative/path#symbol` (`makeNodeId`); `property` usa `#Classe.Propriedade`; `table:NOME` e `column:TABELA.COLUNA` não têm caminho e saem em maiúsculas, sem owner. Fica estável entre rebuilds enquanto o símbolo não muda (Q10). Sobrecargas no mesmo arquivo colapsam num id só (limite do v1).
@@ -24,7 +25,7 @@ Toda resposta vem como `QueryResponse<T> = { envelope, payload }`. Obrigatórios
 | Proveniência | Garantia |
 | --- | --- |
 | `EXTRACTED` | Alvo provado estaticamente e com ids únicos no chamador e no alvo. Coincidência de nome **nunca** basta. |
-| `INFERRED` | Relação provável por estrutura, por exemplo `dispatches` interface → implementação. Desde o `dotnet-ast` 0.4.0, nenhum `imports` .NET é `INFERRED` ([ADR-0005](../../docs/ADRs/0005-imports-dotnet-por-uso-de-tipo.md)). |
+| `INFERRED` | Relação provável por estrutura, por exemplo `dispatches` interface → implementação, ou lida de texto, como toda relação vinda de SQL (desde a 0.5.0). Desde o `dotnet-ast` 0.4.0, nenhum `imports` .NET é `INFERRED` ([ADR-0005](../../docs/ADRs/0005-imports-dotnet-por-uso-de-tipo.md)). |
 | `AMBIGUOUS` | Candidato plausível: receptor sem tipo, sobrecarga, id colapsado ou hierarquia incompleta. |
 
 - Na dúvida, o extrator emite `AMBIGUOUS` ou nenhuma aresta. Quem filtra só `EXTRACTED` recebe estrutura confirmada.
@@ -93,6 +94,8 @@ Hierarquia, `new T().M()` e interface → implementação existem desde a 0.2.0.
 | `namespaceImportsSkipped` | extrator (≥ 0.4.0) | pares arquivo → arquivo que a expansão por namespace da 0.3.0 emitiria; todos deixaram de ser emitidos (não é a diferença para os imports novos) |
 | `unresolvedTypeUses` | extrator (≥ 0.4.0) | ocorrências de uso de tipo sem `imports` `EXTRACTED`, por motivo: `externalType`, `ambiguous` (ainda emite `AMBIGUOUS`), `blockedByAlias`, `blockedConservatively` |
 | `productionMethodsWithoutTestPath` | extrator (≥ 0.4.0) | métodos sem `testCode` que nenhum método de teste alcança por `calls`/`dispatches` (BFS multi-origem, from → to) dentro de `depth` saltos; `count`, `depth` e até 10 `sampleIds` ordenados. Alcance estrutural, não cobertura por execução |
+| `unresolvedPropertyAccesses` | extrator (≥ 0.5.0) | acessos a propriedade sem `reads`/`writes`, por motivo: `untypedReceiver`, `externalType`, `noLocalCandidate`; cada um com `count` e até 10 `sampleIds` (métodos que acessam). Critérios em [Dados](#dados-propriedades-tabelas-e-colunas-net-dotnet-ast--050) |
+| `unparsedSql` | extrator (≥ 0.5.0) | argumentos de comando SQL do Dapper sem `reads`/`writes`, por motivo: `dynamic` (concatenado, interpolado, `StringBuilder`), `unsupportedStatement` (não começa por DML), `parseError` (o parser tolerante não fecha); cada um com `count` e até 10 `sampleIds` (métodos que chamam). Sempre presente no `dotnet-ast` |
 
 **Contadores de `unresolvedTypeUses`** (_hipótese_): por ocorrência e aproximados, porque a coleta é sintática. Parâmetros de tipo genérico (`T`) e propriedades com inicial maiúscula usadas como receptor (`Prop.Count`) contam como `externalType`. `blockedByAlias` conta só o bloqueio por alias (`using X = ...` ou `using static`); os outros bloqueios conservadores (vários namespaces no arquivo, diretivas condicionais, candidato fora do layout suportado) contam em `blockedConservatively`, um quarto motivo além dos três da spec. Uso que resolve para o próprio arquivo não conta.
 
@@ -118,7 +121,7 @@ Chamadas a APIs externas (`Console.WriteLine`, `Task.FromResult`, `ILogger.Log*`
 
 ### Imports por uso, atributos e código de teste (.NET, `dotnet-ast` ≥ 0.4.0)
 
-A 0.4.0 entrega a [spec 003](../../docs/specs/003.dotnet-atributos-e-imports-por-uso.md). **Mudança de comportamento:** `imports` .NET deixou de significar "o namespace importado contém o arquivo" e passou a significar "o arquivo usa um tipo declarado no outro arquivo" ([ADR-0005](../../docs/ADRs/0005-imports-dotnet-por-uso-de-tipo.md)). Artefatos 0.3.0 aparecem stale até o rebuild. Os ids de nó não mudam. Atributos e marca de teste são campos opcionais do nó: o documento continua `schemaVersion` 1.
+A 0.4.0 entrega a [spec 003](../../docs/specs/003.dotnet-atributos-e-imports-por-uso.md). **Mudança de comportamento:** `imports` .NET deixou de significar "o namespace importado contém o arquivo" e passou a significar "o arquivo usa um tipo declarado no outro arquivo" ([ADR-0005](../../docs/ADRs/0005-imports-dotnet-por-uso-de-tipo.md)). Artefatos 0.3.0 aparecem stale até o rebuild. Os ids de nó não mudam. Atributos e marca de teste são campos opcionais do nó: na 0.4.0 o documento ainda era `schemaVersion` 1.
 
 **Imports por uso de tipo**
 
@@ -163,6 +166,64 @@ A 0.4.0 entrega a [spec 003](../../docs/specs/003.dotnet-atributos-e-imports-por
 - `[Route]` está nos padrões porque, com roteamento por atributo, um método com `[Route]` é uma action (_hipótese_).
 - O atributo tem de estar no próprio método: `[Route]`/`[ApiController]` só na classe não marca as actions (_hipótese_). Um `[Task]` de outra biblioteca também conta.
 - **Não exposto no host:** o MCP usa só os padrões; não há env para estender a lista (_hipótese_ de próximo passo: `NCG_DOTNET_ENTRYPOINT_ATTRIBUTES`).
+
+### Dados: propriedades, tabelas e colunas (.NET, `dotnet-ast` ≥ 0.5.0)
+
+A 0.5.0 entrega a [spec 004](../../docs/specs/004.dotnet-dados-propriedades-e-persistencia.md) e publica o `schemaVersion` 2 ([ADR-0006](../../docs/ADRs/0006-schema-v2-nos-de-dados.md)). Ids de `file`/`class`/`method` não mudam.
+
+**Nós**
+
+| Nó | Id | Atributos opcionais |
+| --- | --- | --- |
+| `property` | `property:caminho#Classe.Propriedade`, contido pela classe (`contains` `EXTRACTED`) | `declaredType` (tipo como escrito, sem espaços) |
+| `table` | `table:NOME` (maiúsculas, sem owner); `location` na primeira evidência | `owner` (primeiro visto), `objectType` (`view` só pelo prefixo `VW_`, senão ausente) |
+| `column` | `column:TABELA.COLUNA`, contida pela tabela | `columnType` (literal de `HasColumnType`) |
+
+- Viram `property`: propriedades automáticas, com corpo e `init` de tipos locais. Ficam fora: campos, propriedades posicionais de `record` e implementação explícita de propriedade de interface.
+- Owners diferentes com o mesmo nome de tabela colapsam num nó (_hipótese_, ADR-0006).
+
+**Relações e proveniência**
+
+| Relação | Direção | Origem | Proveniência |
+| --- | --- | --- | --- |
+| `reads` / `writes` | método → propriedade | acesso com receptor | `EXTRACTED` com receptor tipado local e alvo único; `AMBIGUOUS` (no máximo um candidato) com receptor sem tipo; sem aresta para tipo externo com homônimo local |
+| `reads` / `writes` | método → tabela ou coluna | SQL do Dapper | sempre `INFERRED` |
+| `maps_to` | classe → tabela; propriedade → coluna | EF Core (`ToTable`, `HasColumnName`) | `EXTRACTED` (entidade e propriedade resolvem para um único tipo local e o nome vem de literal ou constante resolvida); senão, sem aresta |
+| `maps_to` | coluna → propriedade | alias de SQL projetado em `Query<T>` | sempre `INFERRED` |
+| `contains` | tabela → coluna | EF / SQL | `EXTRACTED` pelo EF; `INFERRED` pelo SQL (o EF substitui o par inferido) |
+
+- **Uma aresta por ponto de acesso,** como em `calls`, com evidência na linha do acesso (propriedade) ou da chamada (SQL e EF; não a linha da constante).
+- **Quem filtra `EXTRACTED`** recebe os acessos a propriedade tipados e os mapeamentos do EF, e **nenhuma** aresta de SQL nem alias: o SQL inferido não entra no gate de CI.
+
+**Acessos a propriedade**
+
+- Receptores: `this`/implícito, local e parâmetro tipados, `var` por criação, campo, receptor por criação (`new T(...).P`, `new T { }.P`) e cadeia `a.B.C` enquanto cada tipo for local (campo no meio da cadeia é seguido sem aresta). Resultado de chamada ou indexador é receptor sem tipo. Propriedade herdada de base local resolve para o nó da base.
+- Escrita: lado esquerdo de `=` e membro de inicializador de objeto (`new T { P = x }`). Atribuição composta (`+=`, `??=`...) gera leitura e escrita. O resto é leitura, inclusive `++`/`--`.
+- Lambda: o acesso pertence ao método que a contém. O parâmetro herda o tipo do elemento quando o receptor é identificador (local, parâmetro, campo, `this.x`, parâmetro de lambda já tipado) com um único argumento genérico (`List<T>`, `IEnumerable<T>`, `IQueryable<T>`, `EntityTypeBuilder<T>`) ou `T[]` (_hipótese_). `Dictionary<K,V>`, receptor resultado de chamada (`xs.Where(...).Select(p => ...)`) e `modelBuilder.Entity<T>(b => ...)` ficam sem tipo. `builder.Property(e => e.X)` do EF conta como leitura.
+- **Motivos de `unresolvedPropertyAccesses`** (_hipótese_): `untypedReceiver` e `externalType` só contam quando existe propriedade local com o nome acessado (sem homônimo, o membro não é propriedade do checkout, como `str.Length`); `noLocalCandidate` conta quando o tipo local não tem propriedade, campo nem método com o nome. Cabeça maiúscula sem binding que não resolve para tipo local (namespace, tipo externo estático) não conta.
+- **Limites:** acessos dentro de acessores com corpo (`get`/`set` não são nós `method`) não são atribuídos; inicializador sem tipo explícito (`new() { }`, aninhado `P = { ... }`) não emite; cast `(T)x` com propriedade homônima pode gerar leitura falsa (heurística textual). Método com id colapsado continua emitindo `EXTRACTED` para a propriedade (o alvo é único).
+
+**SQL do Dapper — o que o parser entende**
+
+- Comando: primeiro argumento de texto de métodos com prefixo `Query`/`Execute` e de `new CommandDefinition(...)`; wrappers locais pela opção do extrator `dapperCommandMethods` (não exposta no host).
+- Texto válido: literal regular, verbatim ou raw; `const`/`static readonly string` local resolvida até literal; concatenação só de literais; variável local `var/string x = "<literal>"` sem reatribuição (`+=`, `=`, `Append`) depois. Desvios aceitos: as duas últimas formas não estavam na spec.
+- Parser tolerante só de identificadores: `SELECT`/`FROM`/`JOIN` → `reads`; `INSERT`/`UPDATE`/`DELETE`/`MERGE` → `writes`; colunas da lista do `INSERT`, do `SET`, do `SELECT` e do `WHERE`, com alias de tabela resolvido; `OWNER.TABELA` guarda o owner. Comentários e strings dentro do SQL são ignorados.
+- Coluna sem qualificador só é atribuída quando o statement cita uma tabela (ou ao alvo de `INSERT (...)`/`SET`); com várias tabelas, fica sem aresta. Nomes de CTE (`WITH x AS`) aparecem como tabela lida (_hipótese_).
+- **Alias para propriedade:** `v.COL Alias` ou `v.COL AS Alias` no topo do `SELECT`, com `T` de `Query*<T>`/`Execute*<T>` (ou do `X<T>(new CommandDefinition(...))`) resolvendo para um tipo local único, gera `maps_to` coluna → propriedade de `T` ou das bases locais com o mesmo nome, **sem diferenciar maiúsculas** (como o Dapper). Expressão, função, `CASE`, item após `TOP n`, subconsulta, coluna sem alias, multi-mapping (`Query<A, B, R>`), `Query<List<T>>` e `T` externo ou ambíguo não geram aresta (_hipótese_).
+
+**SQL do Dapper — o que não entende**
+
+- SQL concatenado com não literal, interpolado ou por `StringBuilder`: sem aresta, conta em `unparsedSql.dynamic`. Texto que não começa por DML (procedure, DDL): `unsupportedStatement`. Parênteses desbalanceados ou statement sem tabela: `parseError`.
+- Argumento de comando que não é texto reconhecível (parâmetro `string sql`, token, objeto) não conta em `unparsedSql`, para não poluir com `ExecuteAsync(token)` de workers e mediators (_hipótese_).
+- Fora do escopo: executar ou validar SQL, catálogo do banco, procedures por dentro, migrations e scripts `.sql` soltos.
+
+**EF Core**
+
+- Configuração = tipo com `IEntityTypeConfiguration<T>` na lista de bases, direta ou por base local em qualquer profundidade (`ClienteMap : BaseMap<Cliente>`, com o parâmetro de tipo substituído). A própria `BaseMap<T>` não gera nada.
+- `ToTable("TABELA"[, "OWNER"])` (posicional ou `name:`/`schema:`) → `maps_to` entidade → tabela; `Property(p => p.X).HasColumnName("COL")` → `maps_to` propriedade → coluna e `contains` tabela → coluna. Propriedade sem `HasColumnName` não ganha coluna (a convenção do EF não é inferida).
+- _Hipóteses:_ sem `ToTable`, nenhuma coluna é criada; com vários `ToTable`, todos geram `maps_to` e as colunas ficam na primeira tabela; só a forma lambda `Property(p => p.X)` é lida (`Property<T>("Nome")`, `OwnsOne`/`OwnsMany`, `HasKey`, `HasIndex` e `OnModelCreating` com `modelBuilder.Entity<T>(...)` ficam fora).
+
+**Linhagem:** `reads`/`writes` saem do método, então nenhuma aresta sai de um nó `property` e o caminho dirigido coluna → coluna não existe. Use `cg_shortest_path` com `direction: "both"` e `relationFilter: ["maps_to", "reads", "writes"]` (ver [Tools MCP](#tools-mcp)). Sem o filtro, `both` também atravessa `contains`/`method`/`imports` e pode achar atalhos estruturais (_hipótese_).
 
 ### Sobrecarga TypeScript (`typescript-ast` ≥ 0.2.0)
 

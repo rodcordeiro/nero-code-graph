@@ -26,7 +26,11 @@ This pack builds a **code graph** from a project checkout. Agents use the MCP to
 
 | Term | Meaning |
 | --- | --- |
-| **Node** | `file`, `class`, or `method` in the checkout. Interfaces, records and structs are `class` nodes; top-level functions are `method` nodes contained by their file (ADR-0003). |
+| **Node** | `file`, `class`, or `method` in the checkout; since `schemaVersion` 2 (ADR-0006) also the **data nodes** `property`, `table` and `column`. Interfaces, records and structs are `class` nodes; top-level functions are `method` nodes contained by their file (ADR-0003). |
+| **Property** | Node for a property declared in a local type (auto, with body or `init`), contained by its class. Id `property:path#Class.Property`. Fields are not properties. |
+| **Data node** | A `property`, `table` or `column` node: what the graph follows to answer "who reads or writes this value". Only `dotnet-ast` ≥ 0.5.0 produces them. |
+| **Table** | Database table or view seen in Dapper SQL or an EF `ToTable`. Id `table:NAME`, upper case, without owner; `owner` and `objectType` (`view` for `VW_*`) are optional attributes. Same name with different owners collapses (hypothesis). |
+| **Column** | Database column seen in SQL or an EF `HasColumnName`, contained by its table. Id `column:TABLE.COLUMN`. The EF naming convention is never inferred. |
 | **Edge** | Directed relation between two nodes, with provenance and, when known, evidence. |
 | **Provenance** | `EXTRACTED` (resolved structure), `INFERRED` (likely relation), `AMBIGUOUS` (candidate). |
 | **Evidence** | File and line of the code that justifies an edge — for calls, the call site, not the declaration. |
@@ -41,6 +45,9 @@ This pack builds a **code graph** from a project checkout. Agents use the MCP to
 | **inherits** | A class extends a local base class, or an interface extends a local interface. Direction: heir → base. _Avoid_: extends. |
 | **implements** | A class declares a local interface in its base list. Direction: implementer → interface. |
 | **dispatches** | Execution handed to code chosen elsewhere (DI container, mediator, external callback API): interface member → implementation, caller → request handler, registrar → method group. Never `EXTRACTED`. Direction: delivery point → executed code. _Avoid_: virtual call, binding. |
+| **reads** | A method reads a property (typed receiver) or a table/column (Dapper SQL). Direction: method → data node. SQL edges are always `INFERRED`. |
+| **writes** | A method writes a property (left side of an assignment, object initializer member; compound assignment is read + write) or a table/column (`INSERT`/`UPDATE`/`DELETE`/`MERGE`). Direction: method → data node. |
+| **maps_to** | A class maps to a table and a property to a column (EF Core, `EXTRACTED`), or a SQL column projected by alias maps to the same-name property of the `Query<T>` type (`INFERRED`). |
 | **Candidate link** | An `INFERRED` or `AMBIGUOUS` edge: plausible, but not proven by the extractor. |
 
 ### C# shapes the extractor recognizes
@@ -62,7 +69,9 @@ This pack builds a **code graph** from a project checkout. Agents use the MCP to
 
 | Term | Meaning |
 | --- | --- |
-| **Quality block** | Optional `quality` part of the graph status (`dotnet-ast` ≥ 0.4.0 fills every field) that says how far to trust the graph: ambiguity ratio, unresolved bases, calls and type uses by reason, namespace imports no longer emitted, ports without implementation, candidate links emitted, methods without calls by reason, production methods without test path. Absent field = not measured. |
+| **Quality block** | Optional `quality` part of the graph status (`dotnet-ast` ≥ 0.5.0 fills every field) that says how far to trust the graph: ambiguity ratio, unresolved bases, calls, type uses and property accesses by reason, unparsed SQL, namespace imports no longer emitted, ports without implementation, candidate links emitted, methods without calls by reason, production methods without test path. Absent field = not measured. |
+| **Unparsed SQL** | Dapper command text that produced no `reads`/`writes`: `dynamic` (concatenated, interpolated, `StringBuilder`), `unsupportedStatement` (not DML), `parseError`. Field `unparsedSql`, a known gap in lineage. |
+| **Unresolved property access** | A property access without `reads`/`writes`: `untypedReceiver`, `externalType` (both only when a local property has that name) or `noLocalCandidate`. Field `unresolvedPropertyAccesses`; criteria are a hypothesis. |
 | **Unresolved call reason** | Why a call site produced no `calls` edge: `externalType` (receiver type outside the checkout), `untypedReceiver` (receiver type unknown), `noLocalCandidate` (local type without the method), `discardedIncompatible` (every homonym failed the applicability filter). Criteria are a hypothesis; external APIs inflate `externalType`. |
 | **Applicability filter** | Drops name-only candidates of an unresolved receiver whose arity, generic arguments or literal argument types cannot fit the call. |
 | **Port without implementation** | Instance interface member with no outgoing `dispatches`: its adapter, if any, is outside the checkout. Field `interfaceMethodsWithoutImplementation` in `stats` and in the quality block. |
