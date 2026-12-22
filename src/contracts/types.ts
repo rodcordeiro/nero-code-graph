@@ -60,10 +60,45 @@ export type GraphDocument = {
   extractorVersion: string;
   nodes: GraphNode[];
   edges: GraphEdge[];
-  stats?: {
-    nodeCount: number;
-    edgeCount: number;
-  };
+  stats?: GraphStats;
+};
+
+/** Why a call site produced no `calls` edge (spec 002). */
+export type UnresolvedCallReason =
+  | "untypedReceiver"
+  | "externalType"
+  | "noLocalCandidate"
+  | "discardedIncompatible";
+
+/** Why a method has no incoming `calls`/`dispatches` (spec 002). */
+export type MethodWithoutCallsReason =
+  | "entrypoint"
+  | "interfaceMemberWithoutCallers"
+  | "implementationWithoutInbound"
+  | "unexplained";
+
+/** Maximum example ids kept per `methodsWithoutCalls` reason. */
+export const METHODS_WITHOUT_CALLS_SAMPLE_LIMIT = 10;
+
+export type MethodsWithoutCallsBucket = {
+  count: number;
+  /** Up to `METHODS_WITHOUT_CALLS_SAMPLE_LIMIT` method node ids. */
+  sampleIds: string[];
+};
+
+/**
+ * Document statistics. `nodeCount`/`edgeCount` are recomputed by `CodeGraph.rebuild`;
+ * every other field is optional and produced only by the extractor (absent = not measured).
+ */
+export type GraphStats = {
+  nodeCount: number;
+  edgeCount: number;
+  /** Base-list references that do not resolve to a single local type. */
+  unresolvedBases?: number;
+  unresolvedCalls?: Record<UnresolvedCallReason, number>;
+  /** `dispatches` links emitted (interface → impl, request → handler, method group). */
+  dispatchLinks?: number;
+  methodsWithoutCalls?: Record<MethodWithoutCallsReason, MethodsWithoutCallsBucket>;
 };
 
 export type StorageLocation = {

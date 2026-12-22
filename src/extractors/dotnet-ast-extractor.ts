@@ -566,6 +566,7 @@ function parameterCount(method: MethodHit): number {
  *   type (`AMBIGUOUS` if a v1 class id collapses); unresolved or external bases emit nothing.
  * - `dispatches`: always `INFERRED` (ADR-0002) — one per local implementation of each interface
  *   method, found on the implementer or up its local base-class chain; explicit implementations count.
+ * Returns the number of base references that do not resolve to a local type (`stats.unresolvedBases`).
  */
 function emitTypeRelations(
   sources: Source[],
@@ -573,7 +574,8 @@ function emitTypeRelations(
   classId: (source: Source, cls: ClassHit) => string,
   methodId: (source: Source, method: MethodHit) => string,
   addEdge: (edge: GraphEdge) => void,
-): void {
+): number {
+  let unresolvedBases = 0;
   const classIdCounts = new Map<string, number>();
   for (const source of sources) for (const cls of source.classes) {
     const id = classId(source, cls);
@@ -584,6 +586,7 @@ function emitTypeRelations(
     const resolved: { target: Owner; kind: "inherits" | "implements" }[] = [];
     for (const reference of cls.bases) {
       const target = hierarchy.lookup({ source, owner: cls }, reference);
+      if (!target) unresolvedBases++;
       if (!target || target.owner === cls) continue;
       let kind: "inherits" | "implements" | null = null;
       if (target.owner.kind === "interface") kind = cls.kind === "interface" ? "inherits" : "implements";
@@ -647,6 +650,7 @@ function emitTypeRelations(
       }
     }
   }
+  return unresolvedBases;
 }
 
 /** Qualified name of a supported top-level declaration. */
@@ -830,7 +834,7 @@ export class DotnetAstExtractor implements Extractor {
       }
     }
     const hierarchy = indexHierarchy(sources);
-    emitTypeRelations(sources, hierarchy, classId, methodId, addEdge);
+    const unresolvedBases = emitTypeRelations(sources, hierarchy, classId, methodId, addEdge);
     // Multiple declarations can share a v1 ID (overloads / classes in one file).
     // Never use that lossy ID as proof of a unique declaration.
     const idCounts = new Map<string, number>();
@@ -1018,6 +1022,6 @@ export class DotnetAstExtractor implements Extractor {
     return { schemaVersion: GRAPH_SCHEMA_VERSION, target: { repoKey: input.repoKey, rootLabel: input.rootLabel },
       builtAt: new Date().toISOString(), sourceFingerprint: fingerprintDotnetSources(root),
       extractorId: this.id, extractorVersion: this.version, nodes, edges,
-      stats: { nodeCount: nodes.length, edgeCount: edges.length } };
+      stats: { nodeCount: nodes.length, edgeCount: edges.length, unresolvedBases } };
   }
 }

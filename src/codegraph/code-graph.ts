@@ -5,6 +5,7 @@ import {
   type GraphDocument,
   type GraphEdge,
   type GraphNode,
+  type GraphStats,
   type Provenance,
   type QueryEnvelope,
   type QueryHop,
@@ -36,6 +37,27 @@ export type GraphStatus = {
   extractorVersion?: string;
   stale: boolean;
   backend: StorageMode;
+  /** Present only when a document exists. Additive: never changes the fields above. */
+  quality?: GraphQuality;
+};
+
+/**
+ * Quality indicators for `status()`: values derived from the edges plus the
+ * extractor-produced `stats` fields passed through as-is.
+ */
+export type GraphQuality = Omit<GraphStats, "nodeCount" | "edgeCount"> & {
+  /** Number of `calls` edges. */
+  callEdges: number;
+  /** `calls` edges with provenance `AMBIGUOUS`. */
+  ambiguousCalls: number;
+  /** `ambiguousCalls / callEdges` as a percentage, one decimal; 0 without calls. */
+  ambiguousCallPercent: number;
+  /**
+   * Methods of interfaces with no outgoing `dispatches` (no local implementation found).
+   * Interfaces are recognised only through edges: targets of `implements`, closed over
+   * interface-to-interface `inherits`. An interface with no such edge is not counted.
+   */
+  interfaceMethodsWithoutDispatches: number;
 };
 
 export type NeighborQuery = {
@@ -79,6 +101,40 @@ function contentHash(doc: GraphDocument): string {
     .slice(0, 16);
 }
 
+/** Quality block for `status()`, computed over the loaded document. */
+function quality(doc: GraphDocument): GraphQuality {
+  const { nodeCount: _nodes, edgeCount: _edges, ...extracted } = doc.stats ?? { nodeCount: 0, edgeCount: 0 };
+  const calls = doc.edges.filter((e) => e.kind === "calls");
+  const ambiguousCalls = calls.filter((e) => e.provenance === "AMBIGUOUS").length;
+  return {
+    ...extracted,
+    interfaceMethodsWithoutDispatches: interfaceMethodsWithoutDispatches(doc.edges),
+    callEdges: calls.length,
+    ambiguousCalls,
+    ambiguousCallPercent: calls.length ? Math.round((ambiguousCalls / calls.length) * 1000) / 10 : 0,
+  };
+}
+
+function interfaceMethodsWithoutDispatches(edges: GraphEdge[]): number {
+  const interfaces = new Set(edges.filter((e) => e.kind === "implements").map((e) => e.to));
+  const inherits = edges.filter((e) => e.kind === "inherits");
+  // An interface only inherits interfaces, and only an interface inherits one.
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const e of inherits) {
+      if (interfaces.has(e.from) === interfaces.has(e.to)) continue;
+      interfaces.add(e.from);
+      interfaces.add(e.to);
+      grew = true;
+    }
+  }
+  const dispatching = new Set(edges.filter((e) => e.kind === "dispatches").map((e) => e.from));
+  const methods = new Set(
+    edges.filter((e) => e.kind === "method" && interfaces.has(e.from)).map((e) => e.to),
+  );
+  return [...methods].filter((m) => !dispatching.has(m)).length;
+}
+
 export class CodeGraph {
   private readonly extractor: Extractor;
   private readonly store: GraphStore;
@@ -107,6 +163,7 @@ export class CodeGraph {
       doc.gitCommit = this.currentGitCommit;
     }
     doc.stats = {
+      ...doc.stats,
       nodeCount: doc.nodes.length,
       edgeCount: doc.edges.length,
     };
@@ -135,6 +192,7 @@ export class CodeGraph {
       extractorVersion: doc.extractorVersion,
       stale: await this.isStale(doc),
       backend: this.backend,
+      quality: quality(doc),
     };
   }
 
