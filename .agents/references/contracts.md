@@ -157,6 +157,7 @@ A 0.4.0 entrega a [spec 003](../../docs/specs/003.dotnet-atributos-e-imports-por
 
 - `attributeFilter: { name, present?, argument? }[]`: todas as condições valem juntas; `present: false` pede ausência; `argument` exige o argumento nomeado. O nome é normalizado como no nó. Só `class`/`method` satisfazem o filtro, inclusive a ausência. Em `cg_get_neighbors` vale para o nó vizinho; em `cg_query_graph`, para os nós casados, e os hops seguem os casados filtrados.
 - `testCodeFilter: "production" | "test" | "both"` (padrão `both`). Nó sem marca conta como produção. Um hop só passa quando as duas pontas passam. No `cg_query_graph` restringe também `matchedNodeIds`.
+- `relationFilter` (`dotnet-ast` 0.5.0, spec 004 história 27): em `cg_query_graph` restringe só os hops devolvidos aos tipos de aresta pedidos (mesmo schema de `cg_get_neighbors`/`cg_shortest_path`); `matchedNodeIds` não muda e o cursor fica preso ao filtro.
 - **Pergunta vazia + filtro** (`cg_query_graph`): sem token utilizável (vazia ou só tokens de até 2 caracteres) e com `attributeFilter` não vazio ou `testCodeFilter` `production`/`test`, todos os nós `class`/`method` são candidatos e os filtros selecionam (`question: "", attributeFilter: [{ name: "Task" }]` lista todos os métodos com `[Task]`). Sem filtro, a pergunta vazia continua sem resultado.
 - Os dois filtros entram no escopo do cursor de paginação.
 
@@ -197,16 +198,17 @@ A 0.5.0 entrega a [spec 004](../../docs/specs/004.dotnet-dados-propriedades-e-pe
 
 **Acessos a propriedade**
 
-- Receptores: `this`/implícito, local e parâmetro tipados, `var` por criação, campo, receptor por criação (`new T(...).P`, `new T { }.P`) e cadeia `a.B.C` enquanto cada tipo for local (campo no meio da cadeia é seguido sem aresta). Resultado de chamada ou indexador é receptor sem tipo. Propriedade herdada de base local resolve para o nó da base.
+- Receptores: `this`/implícito, local e parâmetro tipados, `var` por criação, campo, receptor por criação (`new T(...).P`, `new T { }.P`), cast (abaixo) e cadeia `a.B.C` enquanto cada tipo for local (campo no meio da cadeia é seguido sem aresta). Resultado de chamada ou indexador é receptor sem tipo. Propriedade herdada de base local resolve para o nó da base.
 - Escrita: lado esquerdo de `=` e membro de inicializador de objeto (`new T { P = x }`). Atribuição composta (`+=`, `??=`...) gera leitura e escrita. O resto é leitura, inclusive `++`/`--`.
 - Lambda: o acesso pertence ao método que a contém. O parâmetro herda o tipo do elemento quando o receptor é identificador (local, parâmetro, campo, `this.x`, parâmetro de lambda já tipado) com um único argumento genérico (`List<T>`, `IEnumerable<T>`, `IQueryable<T>`, `EntityTypeBuilder<T>`) ou `T[]` (_hipótese_). `Dictionary<K,V>`, receptor resultado de chamada (`xs.Where(...).Select(p => ...)`) e `modelBuilder.Entity<T>(b => ...)` ficam sem tipo. `builder.Property(e => e.X)` do EF conta como leitura.
 - **Motivos de `unresolvedPropertyAccesses`** (_hipótese_): `untypedReceiver` e `externalType` só contam quando existe propriedade local com o nome acessado (sem homônimo, o membro não é propriedade do checkout, como `str.Length`); `noLocalCandidate` conta quando o tipo local não tem propriedade, campo nem método com o nome. Cabeça maiúscula sem binding que não resolve para tipo local (namespace, tipo externo estático) não conta.
-- **Limites:** acessos dentro de acessores com corpo (`get`/`set` não são nós `method`) não são atribuídos; inicializador sem tipo explícito (`new() { }`, aninhado `P = { ... }`) não emite; cast `(T)x` com propriedade homônima pode gerar leitura falsa (heurística textual). Método com id colapsado continua emitindo `EXTRACTED` para a propriedade (o alvo é único).
+- **Cast:** `((T)x).P`, `(x as T).P` e `var y = (T)x; y.P` (também `var y = x as T`) usam `T` como tipo do receptor: tipo local único → `EXTRACTED`; tipo externo → sem aresta, conta `externalType` (não `untypedReceiver`). Só cast de operando primário (identificador, cadeia, uma chamada) conta; `((T)x + y).P` fica sem tipo. O tipo de um cast `(T)x` nunca é lido como acesso, mesmo com propriedade homônima `T`. A mesma regra tipa `var y = (T)x` para `calls`.
+- **Limites:** acessos dentro de acessores com corpo (`get`/`set` não são nós `method`) não são atribuídos; inicializador sem tipo explícito (`new() { }`, aninhado `P = { ... }`) não emite. Método com id colapsado continua emitindo `EXTRACTED` para a propriedade (o alvo é único).
 
 **SQL do Dapper — o que o parser entende**
 
 - Comando: primeiro argumento de texto de métodos com prefixo `Query`/`Execute` e de `new CommandDefinition(...)`; wrappers locais pela opção do extrator `dapperCommandMethods` (não exposta no host).
-- Texto válido: literal regular, verbatim ou raw; `const`/`static readonly string` local resolvida até literal; concatenação só de literais; variável local `var/string x = "<literal>"` sem reatribuição (`+=`, `=`, `Append`) depois. Desvios aceitos: as duas últimas formas não estavam na spec.
+- Texto válido: literal regular, verbatim ou raw; `const`/`static readonly string` local resolvida até literal; concatenação só de literais; variável local `var/string x = "<literal>"` sem reatribuição (`+=`, `=`, `Append`) depois; constante de outra classe local (`Consts.Sql`, `const`/`static readonly string`) resolvida até um literal (vale a primeira classe com esse nome que declara o campo). Desvios aceitos: as três últimas formas não estavam na spec.
 - Parser tolerante só de identificadores: `SELECT`/`FROM`/`JOIN` → `reads`; `INSERT`/`UPDATE`/`DELETE`/`MERGE` → `writes`; colunas da lista do `INSERT`, do `SET`, do `SELECT` e do `WHERE`, com alias de tabela resolvido; `OWNER.TABELA` guarda o owner. Comentários e strings dentro do SQL são ignorados.
 - Coluna sem qualificador só é atribuída quando o statement cita uma tabela (ou ao alvo de `INSERT (...)`/`SET`); com várias tabelas, fica sem aresta. Nomes de CTE (`WITH x AS`) aparecem como tabela lida (_hipótese_).
 - **Alias para propriedade:** `v.COL Alias` ou `v.COL AS Alias` no topo do `SELECT`, com `T` de `Query*<T>`/`Execute*<T>` (ou do `X<T>(new CommandDefinition(...))`) resolvendo para um tipo local único, gera `maps_to` coluna → propriedade de `T` ou das bases locais com o mesmo nome, **sem diferenciar maiúsculas** (como o Dapper). Expressão, função, `CASE`, item após `TOP n`, subconsulta, coluna sem alias, multi-mapping (`Query<A, B, R>`), `Query<List<T>>` e `T` externo ou ambíguo não geram aresta (_hipótese_).
@@ -221,6 +223,8 @@ A 0.5.0 entrega a [spec 004](../../docs/specs/004.dotnet-dados-propriedades-e-pe
 
 - Configuração = tipo com `IEntityTypeConfiguration<T>` na lista de bases, direta ou por base local em qualquer profundidade (`ClienteMap : BaseMap<Cliente>`, com o parâmetro de tipo substituído). A própria `BaseMap<T>` não gera nada.
 - `ToTable("TABELA"[, "OWNER"])` (posicional ou `name:`/`schema:`) → `maps_to` entidade → tabela; `Property(p => p.X).HasColumnName("COL")` → `maps_to` propriedade → coluna e `contains` tabela → coluna. Propriedade sem `HasColumnName` não ganha coluna (a convenção do EF não é inferida).
+- **Desvio aceito:** nome por constante local (`const`/`static readonly string` da configuração, ou `Tipo.CAMPO` de um tipo local de nome único) resolvida até um literal conta como literal e sai `EXTRACTED`.
+- O `contains` tabela → coluna do EF substitui o `INFERRED` do SQL para o mesmo par, qualquer que seja a evidência: o par fica com um único `contains`, `EXTRACTED`.
 - _Hipóteses:_ sem `ToTable`, nenhuma coluna é criada; com vários `ToTable`, todos geram `maps_to` e as colunas ficam na primeira tabela; só a forma lambda `Property(p => p.X)` é lida (`Property<T>("Nome")`, `OwnsOne`/`OwnsMany`, `HasKey`, `HasIndex` e `OnModelCreating` com `modelBuilder.Entity<T>(...)` ficam fora).
 
 **Linhagem:** `reads`/`writes` saem do método, então nenhuma aresta sai de um nó `property` e o caminho dirigido coluna → coluna não existe. Use `cg_shortest_path` com `direction: "both"` e `relationFilter: ["maps_to", "reads", "writes"]` (ver [Tools MCP](#tools-mcp)). Sem o filtro, `both` também atravessa `contains`/`method`/`imports` e pode achar atalhos estruturais (_hipótese_).
@@ -244,7 +248,7 @@ Assinaturas + implementação de um método são **um** nó `method` (e uma ares
 | `cg_generate_graph` | Extrai e grava o GraphDocument (`enableMutations`) |
 | `cg_graph_status` | Metadados, freshness, backends e bloco `quality` |
 | `cg_list_graphs` | Inventário |
-| `cg_query_graph` | Subgrafo por pergunta, paginado; filtros de atributo e código de teste |
+| `cg_query_graph` | Subgrafo por pergunta, paginado; filtros de atributo, código de teste e `relationFilter` (só nos hops) |
 | `cg_get_node` | Detalhe do símbolo |
 | `cg_get_neighbors` | 1 hop + filtros de relação, proveniência, atributo e código de teste |
 | `cg_shortest_path` | Caminho A→B (BFS). `direction`: `outgoing` (padrão, dirigido) ou `both` (atravessa a aresta nos dois sentidos; o hop mantém `from`/`to` da aresta gravada — linhagem coluna → propriedade ← método → propriedade → coluna). `relationFilter` opcional |

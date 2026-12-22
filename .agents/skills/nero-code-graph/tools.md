@@ -9,7 +9,7 @@ Disclosed from [SKILL.md](SKILL.md). Single source for tool shapes and env.
 | `cg_generate_graph` | Rebuild **GraphDocument** via **Extractor** → **GraphStore** | Yes — needs `NCG_ENABLE_MUTATIONS=true` |
 | `cg_graph_status` | exists, fingerprint, counts, `stale`, backend, `quality` block | No |
 | `cg_list_graphs` | Known graphs for this process | No |
-| `cg_query_graph` | Keyword / NL-ish question → matched nodes + related hops | No |
+| `cg_query_graph` | Keyword / NL-ish question → matched nodes + related hops (optional `relationFilter` on hops, `attributeFilter`, `testCodeFilter`) | No |
 | `cg_get_node` | One **Node** by id | No |
 | `cg_get_neighbors` | 1-hop **Edges** (`direction`, `relationFilter`, `provenanceFilter`, `attributeFilter`, `testCodeFilter`) | No |
 | `cg_shortest_path` | Shortest path `sourceId` → `targetId`; `direction` `outgoing` (default, directed) or `both` (walks edges in either sense, hops keep the stored `from`/`to`), optional `relationFilter` | No |
@@ -51,6 +51,8 @@ responses are now paginated even when `limit` is omitted.
   matched nodes (`cg_query_graph`).
 - `testCodeFilter` (also on `cg_query_graph`): `production` \| `test` \| `both` (default). Nodes
   without the `testCode` mark count as production; a hop passes only if both ends pass.
+- `relationFilter` (also on `cg_query_graph`): keeps only hops of those edge kinds; `matchedNodeIds`
+  is unaffected and the cursor is tied to the filter. Without it, every hop as before.
 - Empty `question` on `cg_query_graph` with `attributeFilter` or `testCodeFilter` `production`/`test`:
   every `class`/`method` is a candidate and the filters select. Without a filter it matches nothing.
 
@@ -138,13 +140,16 @@ Class neighbors without that filter can include these structural membership edge
   Ids of `file`/`class`/`method` did not change.
 - `reads` / `writes` method → property: `EXTRACTED` with a typed local receiver and one target,
   `AMBIGUOUS` (at most one candidate) for an untyped receiver, nothing for an external type.
+  Casts type the receiver: `((T)x).P`, `(x as T).P`, `var y = (T)x; y.P` → `EXTRACTED` for a single
+  local `T`, nothing (counted `externalType`) for an external `T`; `(T)x` is never a read of a property named `T`.
   Object initializer members are writes; `+=`/`??=` are read + write; lambda accesses belong to
   the containing method.
-- `reads` / `writes` method → table/column from Dapper SQL (literal, verbatim, raw or a local
-  constant resolved to a literal): **always `INFERRED`**. `maps_to` column → property from a SQL
+- `reads` / `writes` method → table/column from Dapper SQL (literal, verbatim, raw, or a local
+  constant — also `Consts.Sql` of another local class — resolved to a literal): **always `INFERRED`**. `maps_to` column → property from a SQL
   alias projected into a local `Query<T>`: `INFERRED` (case-insensitive name match).
 - `maps_to` class → table (`ToTable`) and property → column (`HasColumnName`) from EF Core
-  configurations: `EXTRACTED` only with one local type and a literal name; no convention columns.
+  configurations: `EXTRACTED` only with one local type and a literal name (a local constant resolved
+  to a literal counts); no convention columns. The EF `contains` table → column replaces the SQL one.
 - `provenanceFilter: ["EXTRACTED"]` drops every SQL edge: typed property accesses and EF mappings stay.
 - Dynamic SQL (concatenated, interpolated, `StringBuilder`) produces no edge; see `unparsedSql`.
 
