@@ -196,7 +196,7 @@ export const neighborsSchema = {
   relationFilter: z
     .array(z.enum([
       "imports", "imports_from", "calls", "contains", "method",
-      "inherits", "implements", "dispatches",
+      "inherits", "implements", "dispatches", "reads", "writes", "maps_to",
     ]))
     .optional(),
   provenanceFilter: z

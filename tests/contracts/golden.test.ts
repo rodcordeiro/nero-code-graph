@@ -5,23 +5,33 @@ import { describe, expect, it } from "vitest";
 import {
   GRAPH_SCHEMA_VERSION,
   makeNodeId,
+  parseNodeId,
   type GraphDocument,
 } from "../../src/contracts/index.js";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "../..");
-const goldenPath = join(root, "fixtures/minimal/graph.golden.json");
 
-describe("GraphDocument golden (schemaVersion 1)", () => {
-  const doc = JSON.parse(readFileSync(goldenPath, "utf8")) as GraphDocument;
-
-  it("is a valid v1 document: schema, target identity, ids from makeNodeId, provenance on every edge", () => {
-    expect(doc.schemaVersion).toBe(GRAPH_SCHEMA_VERSION);
+describe("GraphDocument golden", () => {
+  it.each([
+    { file: "graph.golden.json", schemaVersion: 1 },
+    // Spec 004 / ADR-0006: one node of each data kind and each new relation.
+    { file: "graph.golden.v2.json", schemaVersion: GRAPH_SCHEMA_VERSION },
+  ])("$file is a valid v$schemaVersion document: target identity, ids from makeNodeId, provenance on every edge", ({ file, schemaVersion }) => {
+    const doc = JSON.parse(readFileSync(join(root, "fixtures/minimal", file), "utf8")) as GraphDocument;
+    expect(doc.schemaVersion).toBe(schemaVersion);
     expect(doc.sourceFingerprint).toBeTruthy();
     expect(doc.target.repoKey).toBe("fixture.minimal");
+    const ids = new Set(doc.nodes.map((node) => node.id));
     for (const node of doc.nodes) {
-      expect(node.id).toBe(makeNodeId({ kind: node.kind, relativePath: node.location.file, symbol: node.name }));
+      const parts = parseNodeId(node.id);
+      expect(parts.kind).toBe(node.kind);
+      expect(makeNodeId(parts)).toBe(node.id);
+      if (parts.relativePath !== undefined) expect(parts.relativePath).toBe(node.location.file);
+      // `Classe.Propriedade` / `TABELA.COLUNA`: the node name is the last segment.
+      expect([node.name, `.${node.name}`].some((tail) => parts.symbol.endsWith(tail))).toBe(true);
     }
     for (const edge of doc.edges) {
+      expect(ids.has(edge.from) && ids.has(edge.to)).toBe(true);
       expect(["EXTRACTED", "INFERRED", "AMBIGUOUS"]).toContain(edge.provenance);
     }
   });

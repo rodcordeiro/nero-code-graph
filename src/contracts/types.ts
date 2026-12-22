@@ -1,8 +1,19 @@
-/** schemaVersion 1 — GraphDocument and related contracts (issue #1). */
+/** GraphDocument and related contracts. schemaVersion 2 adds data nodes (spec 004, ADR-0006). */
 
-export const GRAPH_SCHEMA_VERSION = 1 as const;
+/** Version every extractor emits. */
+export const GRAPH_SCHEMA_VERSION = 2 as const;
 
-export type NodeKind = "file" | "class" | "method";
+/**
+ * Versions the `CodeGraph` reads (status, freshness). A stored document whose version differs
+ * from `GRAPH_SCHEMA_VERSION` is stale until rebuilt (ADR-0006).
+ */
+export type GraphSchemaVersion = 1 | typeof GRAPH_SCHEMA_VERSION;
+
+/**
+ * `property`, `table` and `column` exist from schemaVersion 2 on (ADR-0006). `table`/`column` ids
+ * have no owning file (`table:NOME`, `column:TABELA.COLUNA`).
+ */
+export type NodeKind = "file" | "class" | "method" | "property" | "table" | "column";
 
 export type EdgeKind =
   | "imports"
@@ -15,7 +26,13 @@ export type EdgeKind =
   /** Class → local interface in its base list. */
   | "implements"
   /** Delivery point → code chosen elsewhere (DI, mediator, callback). Never `EXTRACTED` (ADR-0002). */
-  | "dispatches";
+  | "dispatches"
+  /** Method → property, table or column it reads (schemaVersion 2). */
+  | "reads"
+  /** Method → property, table or column it writes (schemaVersion 2). */
+  | "writes"
+  /** Class → table; property → column (schemaVersion 2). */
+  | "maps_to";
 
 export type Provenance = "EXTRACTED" | "INFERRED" | "AMBIGUOUS";
 
@@ -66,6 +83,10 @@ export type GraphNode = {
    * attributes). Absent when none. Additive: consumers ignore unknown fields.
    */
   attributes?: NodeAttribute[];
+  /** `table` only: database owner/schema as written, when known. Not part of the id (ADR-0006). */
+  owner?: string;
+  /** `table` only: whether the object is a table or a view, when known. */
+  objectType?: "table" | "view";
 };
 
 export type GraphEdge = {
@@ -78,7 +99,7 @@ export type GraphEdge = {
 };
 
 export type GraphDocument = {
-  schemaVersion: typeof GRAPH_SCHEMA_VERSION;
+  schemaVersion: GraphSchemaVersion;
   target: {
     repoKey: string;
     /** Logical root id; not an absolute machine path. */
@@ -184,7 +205,8 @@ export type QueryEnvelope = {
   stale: boolean;
   backend: StorageMode;
   contentHash?: string;
-  schemaVersion: typeof GRAPH_SCHEMA_VERSION;
+  /** Version of the stored document answering the query (1 until rebuilt). */
+  schemaVersion: GraphSchemaVersion;
 };
 
 export type QueryHop = {
