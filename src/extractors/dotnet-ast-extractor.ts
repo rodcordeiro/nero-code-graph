@@ -4,15 +4,16 @@ import { extname, join, relative, resolve } from "node:path";
 import { makeNodeId } from "../contracts/node-id.js";
 import {
   GRAPH_SCHEMA_VERSION,
-  METHODS_WITHOUT_CALLS_SAMPLE_LIMIT,
+  SAMPLE_LIMIT,
   type GraphDocument,
   type GraphEdge,
   type GraphNode,
-  type MethodsWithoutCallsBucket,
+  type SampledCount,
   type MethodWithoutCallsReason,
   type UnresolvedCallReason,
 } from "../contracts/types.js";
 import type { Extractor } from "../codegraph/ports.js";
+import { maskLiterals } from "./dotnet/mask-literals.js";
 
 const CODE_EXTS = new Set([".cs"]);
 
@@ -65,177 +66,6 @@ function lineAt(text: string, offset: number): number {
     if (text.charCodeAt(i) === 10) line++;
   }
   return line;
-}
-
-/**
- * Strip string/verbatim/raw literals and comments so the regex structure scan
- * does not treat quoted class/method names as declarations. The code inside
- * the holes `{...}` of interpolated strings (regular, verbatim, raw with one or
- * more `$`) is kept, so its calls are read like any other code; only literal
- * text, escaped braces, alignment and format are blanked. Output has the same
- * length and line breaks as the input. Does not store literals.
- */
-function maskLiterals(text: string): string {
-  const buf = text.split("");
-  const n = text.length;
-  const blank = (from: number, to: number) => {
-    for (let k = from; k < to && k < n; k++) if (buf[k] !== "\n") buf[k] = " ";
-  };
-  const run = (at: number, ch: string) => {
-    let k = at;
-    while (k < n && text[k] === ch) k++;
-    return k - at;
-  };
-
-  /**
-   * Scan code from `i`. In hole mode stop (without consuming) at a depth-0
-   * `}`, or at a depth-0 `,`/`:` that starts alignment/format.
-   */
-  const code = (start: number, hole: boolean): number => {
-    let i = start;
-    let depth = 0;
-    while (i < n) {
-      const ch = text[i];
-      if (ch === "/" && text[i + 1] === "/") {
-        const from = i;
-        while (i < n && text[i] !== "\n") i++;
-        blank(from, i);
-        continue;
-      }
-      if (ch === "/" && text[i + 1] === "*") {
-        const end = text.indexOf("*/", i + 2);
-        const to = end < 0 ? n : end + 2;
-        blank(i, to);
-        i = to;
-        continue;
-      }
-      const literal = stringAt(i);
-      if (literal !== i) {
-        i = literal;
-        continue;
-      }
-      if (hole) {
-        if (ch === "(" || ch === "[" || ch === "{") depth++;
-        else if (ch === ")" || ch === "]") depth--;
-        else if (ch === "}") {
-          if (depth === 0) return i;
-          depth--;
-        } else if (depth === 0 && (ch === "," || (ch === ":" && text[i + 1] !== ":" && text[i - 1] !== ":"))) return i;
-      }
-      i++;
-    }
-    return i;
-  };
-
-  /** Blank alignment/format of a hole up to its closing `}`; returns that index. */
-  const holeTail = (at: number): number => {
-    let i = at;
-    while (i < n && text[i] !== "}" && text[i] !== "\n") i++;
-    blank(at, i);
-    return i;
-  };
-
-  /** If a literal starts at `i`, mask it and return the index after it; else `i`. */
-  const stringAt = (i: number): number => {
-    const ch = text[i];
-    let dollars = 0;
-    let k = i;
-    let verbatim = false;
-    if (ch === "@" && text[i + 1] === "$") {
-      verbatim = true;
-      k++;
-    }
-    dollars = run(k, "$");
-    k += dollars;
-    if (!verbatim && dollars > 0 && text[k] === "@") {
-      verbatim = true;
-      k++;
-    }
-    if (ch === "@" && !verbatim && text[i + 1] === '"') {
-      verbatim = true;
-      k++;
-    }
-    if (text[k] === "'" && k === i) return charLiteral(i);
-    if (text[k] !== '"') return i;
-    const quotes = run(k, '"');
-    if (!verbatim && quotes >= 3) return raw(i, k, quotes, dollars);
-    blank(i, k + 1);
-    return dollars > 0 ? interpolated(k + 1, verbatim) : plain(k + 1, verbatim);
-  };
-
-  const charLiteral = (i: number): number => {
-    let k = i + 1;
-    while (k < n && text[k] !== "'" && text[k] !== "\n") k += text[k] === "\\" ? 2 : 1;
-    blank(i, k + 1);
-    return Math.min(k + 1, n);
-  };
-
-  /** Regular or verbatim string body after the opening quote. */
-  const plain = (start: number, verbatim: boolean): number => {
-    let k = start;
-    while (k < n) {
-      if (!verbatim && text[k] === "\\") k += 2;
-      else if (verbatim && text[k] === '"' && text[k + 1] === '"') k += 2;
-      else if (text[k] === '"') { k++; break; }
-      else if (!verbatim && text[k] === "\n") break;
-      else k++;
-    }
-    blank(start, k);
-    return Math.min(k, n);
-  };
-
-  /** Interpolated regular/verbatim body: keep hole code, blank the rest. */
-  const interpolated = (start: number, verbatim: boolean): number => {
-    let k = start;
-    while (k < n) {
-      const c = text[k];
-      if (!verbatim && c === "\\") { blank(k, k + 2); k += 2; continue; }
-      if (verbatim && c === '"' && text[k + 1] === '"') { blank(k, k + 2); k += 2; continue; }
-      if (c === '"') { blank(k, k + 1); return k + 1; }
-      if ((c === "{" && text[k + 1] === "{") || (c === "}" && text[k + 1] === "}")) { blank(k, k + 2); k += 2; continue; }
-      if (c === "{") {
-        blank(k, k + 1);
-        k = holeTail(code(k + 1, true));
-        if (text[k] === "}") { blank(k, k + 1); k++; }
-        continue;
-      }
-      if (!verbatim && c === "\n") return k;
-      blank(k, k + 1);
-      k++;
-    }
-    return k;
-  };
-
-  /** Raw string (`"""`), interpolated when `dollars > 0`. */
-  const raw = (start: number, open: number, quotes: number, dollars: number): number => {
-    blank(start, open + quotes);
-    let k = open + quotes;
-    while (k < n) {
-      if (text[k] === '"') {
-        const q = run(k, '"');
-        blank(k, k + q);
-        k += q;
-        if (q >= quotes) return k;
-        continue;
-      }
-      if (dollars > 0 && text[k] === "{") {
-        const b = run(k, "{");
-        if (b < dollars) { blank(k, k + b); k += b; continue; }
-        blank(k, k + b);
-        k = holeTail(code(k + b, true));
-        const close = Math.min(run(k, "}"), dollars);
-        blank(k, k + close);
-        k += close;
-        continue;
-      }
-      blank(k, k + 1);
-      k++;
-    }
-    return k;
-  };
-
-  code(0, false);
-  return buf.join("");
 }
 
 type ClassHit = {
@@ -508,7 +338,7 @@ type Owner = { source: Source; owner: ClassHit };
  */
 type CallResolution = {
   targets: Target[]; certain: boolean;
-  unresolved?: { reason: "untypedReceiver" | "externalType" | "noLocalCandidate" };
+  unresolved?: { reason: Exclude<UnresolvedCallReason, "discardedIncompatible"> };
 };
 
 /** Index declarations by qualified name and follow only unique local class identities. */
@@ -713,8 +543,8 @@ function classifyMethodsWithoutCalls(
   methodId: (source: Source, method: MethodHit) => string,
   edges: GraphEdge[],
 ): {
-  methodsWithoutCalls: Record<MethodWithoutCallsReason, MethodsWithoutCallsBucket>;
-  interfaceMethodsWithoutImplementation: MethodsWithoutCallsBucket;
+  methodsWithoutCalls: Record<MethodWithoutCallsReason, SampledCount>;
+  interfaceMethodsWithoutImplementation: SampledCount;
 } {
   const inbound = new Set(edges.filter(e => e.kind === "calls" || e.kind === "dispatches").map(e => e.to));
   const dispatching = new Set(edges.filter(e => e.kind === "dispatches").map(e => e.from));
@@ -740,21 +570,21 @@ function classifyMethodsWithoutCalls(
     return "unexplained";
   };
   const byId = new Map<string, MethodWithoutCallsReason>();
-  const ports = new Set<string>();
+  const withoutImplementation = new Set<string>();
   for (const source of sources) for (const method of source.methods) {
     const id = methodId(source, method);
-    if (method.owner.kind === "interface" && !method.modifiers.includes("static") && !dispatching.has(id)) ports.add(id);
+    if (method.owner.kind === "interface" && !method.modifiers.includes("static") && !dispatching.has(id)) withoutImplementation.add(id);
     if (inbound.has(id)) continue;
     const reason = reasonOf(source, method);
     const previous = byId.get(id);
     if (!previous || WITHOUT_CALLS_ORDER.indexOf(reason) < WITHOUT_CALLS_ORDER.indexOf(previous)) byId.set(id, reason);
   }
-  const bucket = (members: string[]): MethodsWithoutCallsBucket =>
-    ({ count: members.length, sampleIds: members.sort().slice(0, METHODS_WITHOUT_CALLS_SAMPLE_LIMIT) });
+  const sampled = (members: string[]): SampledCount =>
+    ({ count: members.length, sampleIds: members.sort().slice(0, SAMPLE_LIMIT) });
   const methodsWithoutCalls = Object.fromEntries(WITHOUT_CALLS_ORDER.map(reason =>
-    [reason, bucket([...byId].filter(([, r]) => r === reason).map(([id]) => id))])) as
-    Record<MethodWithoutCallsReason, MethodsWithoutCallsBucket>;
-  return { methodsWithoutCalls, interfaceMethodsWithoutImplementation: bucket([...ports]) };
+    [reason, sampled([...byId].filter(([, r]) => r === reason).map(([id]) => id))])) as
+    Record<MethodWithoutCallsReason, SampledCount>;
+  return { methodsWithoutCalls, interfaceMethodsWithoutImplementation: sampled([...withoutImplementation]) };
 }
 
 /**
@@ -1083,6 +913,32 @@ export class DotnetAstExtractor implements Extractor {
           return expressionType(text.slice(binding.valueStart, binding.valueEnd),
             source.raw.slice(binding.valueStart, binding.valueEnd), binding.start, depth + 1);
         };
+        /**
+         * Local types named by a receiver type. A `global::` name, or any name with `verify`, goes
+         * through the hierarchy lookup; otherwise (or when `verify` finds nothing for a relative
+         * name) every accessible type with that simple or qualified name is a candidate owner.
+         */
+        const receiverOwners = (type: string, verify: boolean): Owner[] => {
+          const absolute = type.startsWith("global::");
+          const verified = verify || absolute ? hierarchy.lookup({ source, owner: caller.owner }, type) : undefined;
+          if (verified) return [verified];
+          if (absolute) return [];
+          return accessible.flatMap(s => s.classes.filter(c =>
+            type.includes(".") ? qualifiedName(s, c) === type : c.name === type).map(owner => ({ source: s, owner })));
+        };
+        /**
+         * `dispatches` caller → each distinct target id: `INFERRED` with a single target and unique
+         * ids on both ends, `AMBIGUOUS` otherwise. Evidence: line of `offset`.
+         */
+        const emitDispatches = (targets: Target[], offset: number, sink: (edge: GraphEdge) => void = addEdge) => {
+          const from = methodId(source, caller);
+          const ids = new Set(targets.map(target => methodId(target.source, target.method)));
+          const certain = ids.size === 1 && idCounts.get([...ids][0]) === 1 && idCounts.get(from) === 1;
+          for (const to of ids) {
+            sink({ from, to, kind: "dispatches", provenance: certain ? "INFERRED" : "AMBIGUOUS",
+              evidence: { file: source.path, line: lineAt(text, offset) } });
+          }
+        };
         const resolveCall = (receiver: string | undefined, name: string, offset: number, depth = 0,
           args: (string | null)[] | null = null): CallResolution => {
           if (receiver === "base") {
@@ -1106,12 +962,8 @@ export class DotnetAstExtractor implements Extractor {
           if (declared === null && receiver.includes(".") && rootBinding) {
             return { targets: all, certain: false, unresolved: { reason: "untypedReceiver" } };
           }
-          const type = (declared ?? receiver).replace(/^global::/, "").replace(/\?$/, "");
           const absolute = declared?.startsWith("global::") ?? false;
-          const verified = absolute ? hierarchy.lookup({ source, owner: caller.owner }, declared!) : undefined;
-          const owners = absolute ? (verified ? [verified] : []) : accessible.flatMap(s => s.classes.filter(c =>
-            type.includes(".") ? qualifiedName(s, c) === type : c.name === type
-          ).map(owner => ({ source: s, owner })));
+          const owners = receiverOwners(absolute ? declared! : (declared ?? receiver).replace(/\?$/, ""), false);
           const targets = owners.flatMap(o => o.source.methods.filter(m => m.owner === o.owner && m.name === name)
             .map(method => ({ source: o.source, method })));
           // An unknown receiver is not a static type merely because its name matches a class.
@@ -1204,12 +1056,7 @@ export class DotnetAstExtractor implements Extractor {
             const request = hierarchy.lookup({ source, owner: caller.owner }, type.replace(/\?$/, ""));
             const handlers = (request ? requestHandlers.get(request.owner) ?? [] : [])
               .filter(target => target.method !== caller);
-            const ids = new Set(handlers.map(target => methodId(target.source, target.method)));
-            const certain = ids.size === 1 && idCounts.get([...ids][0]) === 1 && idCounts.get(methodId(source, caller)) === 1;
-            for (const to of ids) {
-              addRequestDispatch({ from: methodId(source, caller), to, kind: "dispatches", provenance: certain ? "INFERRED" : "AMBIGUOUS",
-                evidence: { file: source.path, line: lineAt(text, offset) } }, firstArgument);
-            }
+            emitDispatches(handlers, offset, edge => addRequestDispatch(edge, firstArgument));
           }
         };
         /**
@@ -1233,20 +1080,10 @@ export class DotnetAstExtractor implements Extractor {
             const declared = bindingType(receiver, offset, 1);
             // An untyped receiver does not resolve; a capitalised unbound name is a static type.
             if (declared === null && (!/^[A-Z]/.test(receiver) || bound(receiver.split(".")[0]))) return;
-            const type = (declared ?? receiver).replace(/\?$/, "");
-            const verified = hierarchy.lookup({ source, owner: caller.owner }, type);
-            const bare = type.replace(/^global::/, "");
-            const owners = verified ? [verified] : type.startsWith("global::") ? [] : accessible.flatMap(s => s.classes.filter(c =>
-              bare.includes(".") ? qualifiedName(s, c) === bare : c.name === bare).map(owner => ({ source: s, owner })));
-            targets = owners.flatMap(o => o.source.methods.filter(m => m.owner === o.owner && m.name === name)
+            targets = receiverOwners((declared ?? receiver).replace(/\?$/, ""), true).flatMap(o => o.source.methods.filter(m => m.owner === o.owner && m.name === name)
               .map(method => ({ source: o.source, method })));
           }
-          const ids = new Set(targets.map(target => methodId(target.source, target.method)));
-          const certain = ids.size === 1 && idCounts.get([...ids][0]) === 1 && idCounts.get(methodId(source, caller)) === 1;
-          for (const to of ids) {
-            addEdge({ from: methodId(source, caller), to, kind: "dispatches", provenance: certain ? "INFERRED" : "AMBIGUOUS",
-              evidence: { file: source.path, line: lineAt(text, offset) } });
-          }
+          emitDispatches(targets, offset);
         };
         for (const subscription of body.matchAll(/\+=\s*([A-Za-z_][\w.\s]*?)\s*;/g)) {
           const start = subscription.index + subscription[0].indexOf(subscription[1]);
@@ -1260,19 +1097,13 @@ export class DotnetAstExtractor implements Extractor {
           const offset = caller.bodyStart + call.index;
           // Do not treat a local-function declaration or constructor as an invocation.
           const prefix = body.slice(Math.max(0, call.index - 40), call.index);
-          {
-            const open = offset + call[0].lastIndexOf("(");
-            const close = matching(text, open, "(", ")");
-            if (close > open) for (const [start, end] of argumentRanges(text, open, close)) {
-              emitMethodGroup(text.slice(start, end), start + text.slice(start, end).search(/\S/));
-            }
+          const open = offset + call[0].lastIndexOf("(");
+          const close = matching(text, open, "(", ")");
+          if (close > open) for (const [start, end] of argumentRanges(text, open, close)) {
+            emitMethodGroup(text.slice(start, end), start + text.slice(start, end).search(/\S/));
           }
           if (/\bnew\s*$/.test(prefix)) continue;
-          {
-            const open = offset + call[0].lastIndexOf("(");
-            const close = matching(text, open, "(", ")");
-            if (close > open) emitRequestDispatches(open, close, offset);
-          }
+          if (close > open) emitRequestDispatches(open, close, offset);
           // `new T(...).M()`: the created object is a typed receiver; other member chains stay unsupported.
           let created: { type: string; start: number } | null = null;
           if (/(?:\.|::)\s*$/.test(prefix)) {
@@ -1289,8 +1120,6 @@ export class DotnetAstExtractor implements Extractor {
               continue;
             }
           }
-          const open = offset + call[0].lastIndexOf("(");
-          const close = matching(text, open, "(", ")");
           if (close < 0) continue;
           const after = text.slice(close + 1).trimStart();
           if (!call[1] && !created && (after.startsWith("{") || after.startsWith("=>"))) continue;

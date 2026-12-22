@@ -1,25 +1,9 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { CodeGraph, MemoryGraphStore } from "../../src/codegraph/index.js";
-import { DotnetAstExtractor } from "../../src/extractors/dotnet-ast-extractor.js";
+import { describe, expect, it } from "vitest";
+import type { CodeGraph } from "../../src/codegraph/index.js";
 import type { QueryHop } from "../../src/contracts/types.js";
+import { useDotnetGraph } from "./helpers/dotnet-graph.js";
 
-const roots: string[] = [];
-afterEach(() => {
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
-});
-
-/** Exercise the real extractor through the public CodeGraph seam. */
-async function graph(files: Record<string, string>) {
-  const root = mkdtempSync(join(tmpdir(), "ncg-dotnet-request-handler-"));
-  roots.push(root);
-  for (const [name, source] of Object.entries(files)) writeFileSync(join(root, name), source);
-  const cg = new CodeGraph({ extractor: new DotnetAstExtractor({ boundRoot: root }), store: new MemoryGraphStore() });
-  await cg.rebuild({ repoKey: "dotnet-request-handler", rootLabel: "fixture" });
-  return cg;
-}
+const graph = useDotnetGraph("dotnet-request-handler");
 
 async function hops(cg: CodeGraph, query: Parameters<CodeGraph["getNeighbors"]>[0]): Promise<QueryHop[]> {
   const result = await cg.getNeighbors(query);

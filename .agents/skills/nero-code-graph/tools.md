@@ -98,8 +98,8 @@ Class neighbors without that filter can include these structural membership edge
 - `unresolvedCalls.{externalType, untypedReceiver, noLocalCandidate, discardedIncompatible}`:
   call sites without a `calls` edge. External APIs inflate `externalType`; extractor gaps
   show up mostly in `untypedReceiver`.
-- `interfaceMethodsWithoutDispatches` / `interfaceMethodsWithoutImplementation`: ports whose
-  adapter is outside the checkout.
+- `interfaceMethodsWithoutImplementation` (`count` + up to 10 `sampleIds`): ports without
+  implementation, whose adapter is outside the checkout. Same field in `stats` and `quality`.
 - `dispatchLinks`: how much of the graph depends on candidate links.
 - `methodsWithoutCalls.{entrypoint, interfaceMemberWithoutCallers, implementationWithoutInbound,
   unexplained}`: each with `count` and up to 10 `sampleIds`. Only `unexplained` is a dead-code

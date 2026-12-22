@@ -96,7 +96,8 @@ describe("CodeGraph quality block", () => {
     const { cg } = await built(stubExtractor([], edges, undefined));
 
     // Remover (IRepo) and Auditar (IAudit, an interface extending IRepo); class methods never count.
-    expect((await cg.status()).quality?.interfaceMethodsWithoutDispatches).toBe(2);
+    expect((await cg.status()).quality?.interfaceMethodsWithoutImplementation)
+      .toEqual({ count: 2, sampleIds: ["method:IAudit.cs#Auditar", "method:IRepo.cs#Remover"] });
   });
 
   it("omits quality when no graph has been built", async () => {

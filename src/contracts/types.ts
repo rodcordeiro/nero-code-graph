@@ -77,12 +77,13 @@ export type MethodWithoutCallsReason =
   | "implementationWithoutInbound"
   | "unexplained";
 
-/** Maximum example ids kept per `methodsWithoutCalls` reason. */
-export const METHODS_WITHOUT_CALLS_SAMPLE_LIMIT = 10;
+/** Maximum example ids kept in a `SampledCount`. */
+export const SAMPLE_LIMIT = 10;
 
-export type MethodsWithoutCallsBucket = {
+/** A count with up to `SAMPLE_LIMIT` example node ids (sorted). */
+export type SampledCount = {
   count: number;
-  /** Up to `METHODS_WITHOUT_CALLS_SAMPLE_LIMIT` method node ids. */
+  /** Up to `SAMPLE_LIMIT` method node ids. */
   sampleIds: string[];
 };
 
@@ -98,12 +99,13 @@ export type GraphStats = {
   unresolvedCalls?: Record<UnresolvedCallReason, number>;
   /** `dispatches` links emitted (interface → impl, request → handler, method group). */
   dispatchLinks?: number;
-  methodsWithoutCalls?: Record<MethodWithoutCallsReason, MethodsWithoutCallsBucket>;
+  methodsWithoutCalls?: Record<MethodWithoutCallsReason, SampledCount>;
   /**
-   * Instance interface members with no outgoing `dispatches` (no local implementation found),
-   * including interfaces with no local relation at all (adapter outside the checkout).
+   * Port without implementation: instance interface members with no outgoing `dispatches` (no
+   * local implementation found), including interfaces with no local relation at all (adapter
+   * outside the checkout).
    */
-  interfaceMethodsWithoutImplementation?: MethodsWithoutCallsBucket;
+  interfaceMethodsWithoutImplementation?: SampledCount;
 };
 
 export type StorageLocation = {

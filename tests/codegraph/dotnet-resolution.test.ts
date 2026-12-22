@@ -4,24 +4,14 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { CodeGraph, MemoryGraphStore } from "../../src/codegraph/index.js";
 import { DotnetAstExtractor } from "../../src/extractors/dotnet-ast-extractor.js";
+import { useDotnetGraph } from "./helpers/dotnet-graph.js";
 
 const roots: string[] = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-/** Exercise the real extractor through the public CodeGraph seam. */
-async function graph(files: Record<string, string>) {
-  const root = mkdtempSync(join(tmpdir(), "ncg-dotnet-resolution-"));
-  roots.push(root);
-  for (const [name, source] of Object.entries(files)) writeFileSync(join(root, name), source);
-  const cg = new CodeGraph({
-    extractor: new DotnetAstExtractor({ boundRoot: root }),
-    store: new MemoryGraphStore(),
-  });
-  await cg.rebuild({ repoKey: "dotnet-resolution", rootLabel: "fixture" });
-  return cg;
-}
+const graph = useDotnetGraph("dotnet-resolution");
 
 describe("C# call resolution via CodeGraph", () => {
   it("emits one calls edge per call site, never repeats one, and queries return exactly the artifact edges", async () => {

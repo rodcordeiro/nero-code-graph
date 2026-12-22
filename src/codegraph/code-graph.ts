@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import {
   GRAPH_SCHEMA_VERSION,
+  SAMPLE_LIMIT,
   type EdgeKind,
   type GraphDocument,
   type GraphEdge,
@@ -10,6 +11,7 @@ import {
   type QueryEnvelope,
   type QueryHop,
   type QueryResponse,
+  type SampledCount,
   type StorageMode,
 } from "../contracts/types.js";
 import type { Extractor, GraphStore } from "./ports.js";
@@ -45,7 +47,7 @@ export type GraphStatus = {
  * Quality indicators for `status()`: values derived from the edges plus the
  * extractor-produced `stats` fields passed through as-is.
  */
-export type GraphQuality = Omit<GraphStats, "nodeCount" | "edgeCount"> & {
+export type GraphQuality = Omit<GraphStats, "nodeCount" | "edgeCount" | "interfaceMethodsWithoutImplementation"> & {
   /** Number of `calls` edges. */
   callEdges: number;
   /** `calls` edges with provenance `AMBIGUOUS`. */
@@ -53,13 +55,13 @@ export type GraphQuality = Omit<GraphStats, "nodeCount" | "edgeCount"> & {
   /** `ambiguousCalls / callEdges` as a percentage, one decimal; 0 without calls. */
   ambiguousCallPercent: number;
   /**
-   * Methods of interfaces with no outgoing `dispatches` (no local implementation found).
-   * Taken from `stats.interfaceMethodsWithoutImplementation.count` when the extractor produces it
-   * (it also sees interfaces with no local relation). Fallback derived from the edges: interfaces
-   * are targets of `implements`, closed over interface-to-interface `inherits`; an interface with
-   * no such edge is not counted.
+   * Port without implementation: interface methods with no outgoing `dispatches` (no local
+   * implementation found). Taken from `stats.interfaceMethodsWithoutImplementation` when the
+   * extractor produces it (it also sees interfaces with no local relation). Fallback derived from
+   * the edges: interfaces are targets of `implements`, closed over interface-to-interface
+   * `inherits`; an interface with no such edge is not counted.
    */
-  interfaceMethodsWithoutDispatches: number;
+  interfaceMethodsWithoutImplementation: SampledCount;
 };
 
 export type NeighborQuery = {
@@ -110,15 +112,16 @@ function quality(doc: GraphDocument): GraphQuality {
   const ambiguousCalls = calls.filter((e) => e.provenance === "AMBIGUOUS").length;
   return {
     ...extracted,
-    interfaceMethodsWithoutDispatches:
-      extracted.interfaceMethodsWithoutImplementation?.count ?? interfaceMethodsWithoutDispatches(doc.edges),
+    interfaceMethodsWithoutImplementation:
+      extracted.interfaceMethodsWithoutImplementation ?? interfaceMethodsWithoutImplementation(doc.edges),
     callEdges: calls.length,
     ambiguousCalls,
     ambiguousCallPercent: calls.length ? Math.round((ambiguousCalls / calls.length) * 1000) / 10 : 0,
   };
 }
 
-function interfaceMethodsWithoutDispatches(edges: GraphEdge[]): number {
+/** Fallback for extractors that do not publish `stats.interfaceMethodsWithoutImplementation`. */
+function interfaceMethodsWithoutImplementation(edges: GraphEdge[]): SampledCount {
   const interfaces = new Set(edges.filter((e) => e.kind === "implements").map((e) => e.to));
   const inherits = edges.filter((e) => e.kind === "inherits");
   // An interface only inherits interfaces, and only an interface inherits one.
@@ -135,7 +138,8 @@ function interfaceMethodsWithoutDispatches(edges: GraphEdge[]): number {
   const methods = new Set(
     edges.filter((e) => e.kind === "method" && interfaces.has(e.from)).map((e) => e.to),
   );
-  return [...methods].filter((m) => !dispatching.has(m)).length;
+  const without = [...methods].filter((m) => !dispatching.has(m)).sort();
+  return { count: without.length, sampleIds: without.slice(0, SAMPLE_LIMIT) };
 }
 
 export class CodeGraph {

@@ -83,12 +83,11 @@ Hierarquia, `new T().M()` e interface → implementação existem desde a 0.2.0.
 | Campo | Origem | Significado |
 | --- | --- | --- |
 | `callEdges`, `ambiguousCalls`, `ambiguousCallPercent` | arestas | arestas `calls`, quantas são `AMBIGUOUS`, e a proporção em % com uma casa (0 sem chamadas) |
-| `interfaceMethodsWithoutDispatches` | `stats.interfaceMethodsWithoutImplementation.count`; sem ele, derivado das arestas | métodos de interface sem `dispatches` de saída: portas cujo adaptador está fora do checkout. O derivado só enxerga interfaces com alguma aresta `implements`/`inherits` |
 | `unresolvedBases` | extrator | referências da lista de bases que não resolvem para um único tipo local |
 | `unresolvedCalls` | extrator | pontos de chamada sem aresta `calls`, por motivo (abaixo) |
 | `dispatchLinks` | extrator | arestas `dispatches` emitidas (interface → implementação + request → handler + method group) |
 | `methodsWithoutCalls` | extrator | métodos sem `calls` nem `dispatches` de entrada, por motivo (abaixo); cada motivo traz `count` e até 10 `sampleIds` |
-| `interfaceMethodsWithoutImplementation` | extrator | membros de instância de interface sem `dispatches` de saída (`static` fora), inclusive de interfaces sem nenhuma relação local; `count` + até 10 `sampleIds` |
+| `interfaceMethodsWithoutImplementation` | extrator (`stats`, mesmo nome); sem ele, derivado das arestas | portas sem implementação: membros de instância de interface sem `dispatches` de saída (`static` fora), inclusive de interfaces sem nenhuma relação local; `count` + até 10 `sampleIds`. O derivado só enxerga interfaces com alguma aresta `implements`/`inherits` e traz até 10 ids ordenados |
 
 **Motivos de `unresolvedCalls`** (_hipótese_: critérios fixados na implementação, sem definição na spec):
 
