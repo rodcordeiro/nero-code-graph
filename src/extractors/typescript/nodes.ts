@@ -56,7 +56,7 @@ function addClass(
   const { file, fileId } = unit;
   const classId = makeNodeId({ kind: "class", relativePath: file, symbol: name });
   const line = lineOf(unit, node);
-  draft.addClass({ id: classId, kind: "class", name, location: { file, line }, language: "typescript" });
+  draft.addClass({ id: classId, kind: "class", name, location: { file, line }, language: "typescript" }, node);
   draft.edges.push({
     from: fileId, to: classId, kind: "contains", provenance: "EXTRACTED", evidence: { file, line },
   });

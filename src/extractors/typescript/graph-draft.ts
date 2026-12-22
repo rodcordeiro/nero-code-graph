@@ -25,6 +25,7 @@ export class GraphDraft {
   readonly edges: GraphEdge[] = [];
   private readonly nodesById = new Map<string, GraphNode>();
   private readonly classCounts = new Map<string, number>();
+  private readonly classNodes = new Map<ts.ClassDeclaration | ts.InterfaceDeclaration, GraphNode>();
   private readonly methodIds = new Map<ts.Node, string>();
   /** Method id → its logical declarations; more than one means a collapsed id. */
   private readonly methodGroups = new Map<string, (readonly ts.Declaration[])[]>();
@@ -41,8 +42,9 @@ export class GraphDraft {
   }
 
   /** Adds the `class` node of ONE declaration; the same id again (merging, homonyms) marks it as collapsed. */
-  addClass(node: GraphNode): void {
+  addClass(node: GraphNode, declaration: ts.ClassDeclaration | ts.InterfaceDeclaration): void {
     this.addNode(node);
+    this.classNodes.set(declaration, node);
     this.classCounts.set(node.id, (this.classCounts.get(node.id) ?? 0) + 1);
   }
 
@@ -63,6 +65,16 @@ export class GraphDraft {
     if (name && ts.isPrivateIdentifier(name)) return;
     const byName = this.membersByFile.get(unit.abs) ?? new Map<string, string>();
     this.membersByFile.set(unit.abs, byName.set(node.name, node.id));
+  }
+
+  /** Each class and interface declaration with its node, whose location is that of the declaration itself. */
+  get classDeclarations(): ReadonlyMap<ts.ClassDeclaration | ts.InterfaceDeclaration, GraphNode> {
+    return this.classNodes;
+  }
+
+  /** Id of the `class` node that `declaration` declares, if it is a node. */
+  classIdOf(declaration: ts.Declaration): string | undefined {
+    return (this.classNodes as ReadonlyMap<ts.Node, GraphNode>).get(declaration)?.id;
   }
 
   /** Id of the `method` node that `declaration` declares, if it is a node. */

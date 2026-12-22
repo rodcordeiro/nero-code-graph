@@ -1,5 +1,6 @@
 import ts from "typescript";
 import { lineOf, type GraphDraft, type SourceUnit } from "./graph-draft.js";
+import type { Hierarchy } from "./hierarchy.js";
 import { callerWithin, resolveMethod } from "./resolve.js";
 
 /** Adds the `calls` edges of the file: one per call site, never two identical ones. */
@@ -8,6 +9,7 @@ export function collectCalls(
   draft: GraphDraft,
   checker: ts.TypeChecker,
   imported: ReadonlySet<string>,
+  hierarchy: Hierarchy,
 ): void {
   const seen = new Set<string>();
   const addCall = (call: ts.CallExpression, from: string, to: string, confirmed: boolean) => {
@@ -24,7 +26,9 @@ export function collectCalls(
     const name = caller && ts.isCallExpression(node) ? calledName(node) : undefined;
     if (caller && name) {
       const { resolved, ids, single } = resolveMethod(name, checker, draft);
-      for (const id of resolved ? ids : candidates(name, draft, imported)) {
+      const targets = isSuperMember(name) ? inheritedMethods(name, ids, draft, hierarchy)
+        : resolved ? ids : candidates(name, draft, imported);
+      for (const id of targets) {
         addCall(node as ts.CallExpression, caller, id, single);
       }
     }
@@ -37,6 +41,23 @@ export function collectCalls(
 function calledName(call: ts.CallExpression): ts.MemberName | undefined {
   if (ts.isPropertyAccessExpression(call.expression)) return call.expression.name;
   return ts.isIdentifier(call.expression) ? call.expression : undefined;
+}
+
+function isSuperMember(name: ts.MemberName): boolean {
+  return ts.isPropertyAccessExpression(name.parent) && name.parent.expression.kind === ts.SyntaxKind.SuperKeyword;
+}
+
+/**
+ * Of the methods `super.m()` resolves to, those declared up the local base classes. Past an external
+ * base or a mixin nothing is certain: no edge, and never a candidate by name.
+ */
+function inheritedMethods(name: ts.Node, ids: string[], draft: GraphDraft, hierarchy: Hierarchy): string[] {
+  let scope = name.parent;
+  // In an object literal, `super` is the literal's prototype and not the base class.
+  while (scope && !ts.isClassLike(scope) && !ts.isObjectLiteralExpression(scope)) scope = scope.parent;
+  if (!scope || !ts.isClassLike(scope)) return [];
+  const bases = new Set<ts.Node>(hierarchy.baseChain(scope).flatMap((base) => base.declarations));
+  return ids.filter((id) => draft.declarationsOf(id).some((declaration) => bases.has(declaration.parent)));
 }
 
 /**

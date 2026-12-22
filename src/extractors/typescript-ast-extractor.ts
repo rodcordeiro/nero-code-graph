@@ -4,6 +4,7 @@ import { makeNodeId } from "../contracts/node-id.js";
 import { GRAPH_SCHEMA_VERSION, type GraphDocument } from "../contracts/types.js";
 import { collectCalls } from "./typescript/calls.js";
 import { GraphDraft, type SourceUnit } from "./typescript/graph-draft.js";
+import { collectHierarchy, Hierarchy } from "./typescript/hierarchy.js";
 import { collectImports } from "./typescript/imports.js";
 import { collectNodes } from "./typescript/nodes.js";
 import { createBoundProgram, fingerprintTsSources, listTsFiles, rel } from "./typescript/program.js";
@@ -54,7 +55,9 @@ export class TypescriptAstExtractor implements Extractor {
       importedBy.set(unit, collectImports(unit, draft, root));
       collectNodes(unit, draft, checker);
     }
-    for (const unit of units) collectCalls(unit, draft, checker, importedBy.get(unit)!);
+    const hierarchy = new Hierarchy(draft, checker);
+    const unresolvedBases = collectHierarchy(draft, hierarchy);
+    for (const unit of units) collectCalls(unit, draft, checker, importedBy.get(unit)!, hierarchy);
 
     const { nodes, edges } = draft;
     return {
@@ -66,7 +69,11 @@ export class TypescriptAstExtractor implements Extractor {
       extractorVersion: this.version,
       nodes,
       edges,
-      stats: { nodeCount: nodes.length, edgeCount: edges.length },
+      stats: {
+        nodeCount: nodes.length,
+        edgeCount: edges.length,
+        unresolvedBases,
+      },
     };
   }
 }
