@@ -27,7 +27,7 @@ Toda resposta vem como `QueryResponse<T> = { envelope, payload }`. Obrigatórios
 
 - Na dúvida, o extrator emite `AMBIGUOUS` ou nenhuma aresta. Quem filtra só `EXTRACTED` recebe estrutura confirmada.
 - `M()` e `this.M()` resolvem para a própria classe. Chamadas em lambdas e funções locais pertencem ao método que as contém, e só membros imediatos da classe viram nós.
-- `base.M(...)` só resolve dentro da hierarquia local verificada ([spec](../../docs/specs/001.dotnet-chamadas-herdadas.md)).
+- `base.M(...)` só resolve dentro da hierarquia local verificada ([spec](../../docs/specs/001.dotnet-chamadas-herdadas.md)). Desde a 0.3.0, o filtro de aridade (opcionais e `params`) também vale para os candidatos de `base.M(...)`: um candidato cuja aridade não cabe é descartado, em vez de sair `AMBIGUOUS`. Desvio aceito e mantido por ser mais preciso (spec 002, história 9).
 - Implementação de interface **não** é escolhida supondo o container de DI ([ADR-0002](../../docs/ADRs/0002-ligacoes-candidatas-entre-abstracoes.md)).
 - **Uma aresta `calls` por ponto de chamada:** duas chamadas ao mesmo alvo em linhas distintas são duas arestas (mesmo `from`/`to`, `evidence` diferente). Isso é esperado, não duplicação. Arestas idênticas (mesma evidência) nunca se repetem.
 
@@ -40,7 +40,7 @@ Hierarquia, `new T().M()` e interface → implementação existem desde a 0.2.0.
 | `inherits` | herdeiro → classe/record base local; interface → interface estendida | `EXTRACTED` se a referência resolve para um único tipo local; `AMBIGUOUS` se o id de classe colapsa; sem aresta se não resolve ou é externa |
 | `implements` | classe/record/struct → interface local | idem |
 | `dispatches` interface → implementação | método de interface → implementação local | sempre `INFERRED`; uma aresta por par (interface, implementação), com evidência na declaração da classe implementadora ([ADR-0004](../../docs/ADRs/0004-evidencia-de-dispatches-por-implementador.md)) |
-| `dispatches` request → handler | método que entrega → `Handle` do handler | `INFERRED` com um handler local; `AMBIGUOUS` com mais de um ou id colapsado; evidência na linha da chamada de entrega |
+| `dispatches` request → handler | método que entrega → `Handle` do handler | `INFERRED` com um handler local; `AMBIGUOUS` com mais de um ou id colapsado; uma aresta por par (chamador, `Handle`), com evidência na primeira chamada que recebe o request como primeiro argumento ou, sem nenhuma, na primeira ocorrência ([ADR-0004](../../docs/ADRs/0004-evidencia-de-dispatches-por-implementador.md)) |
 | `dispatches` method group | método que passa o callback → método referenciado | `INFERRED` com um alvo local; `AMBIGUOUS` com mais de um (sobrecarga, id colapsado); evidência na linha da expressão |
 | `calls` sobre `new T(...)` e dentro de interpoladas | chamador → alvo | mesmas regras das chamadas comuns |
 
@@ -56,6 +56,7 @@ Hierarquia, `new T().M()` e interface → implementação existem desde a 0.2.0.
 
 - Handler de `R` = tipo local que não é interface, com algum item da lista de bases que tem `R` como primeiro argumento genérico (qualquer nome de base, local ou externa: `IRequestHandler<R, T>`, `BaseHandler<R>`, `INotificationHandler<R>`) e que declara `Handle` de instância.
 - Um argumento de chamada cujo tipo estático resolve para `R` local gera `dispatches` do chamador para cada `Handle` de `R`, qualquer que seja o receptor da entrega (base externa, `var` de service locator, receptor tipado). O tipo vem de `new R(...)`, `new R { }`, parâmetro, campo ou variável tipada ou inferida. A chamada de entrega em si segue as regras de `calls`.
+- **Uma aresta por par (chamador, `Handle`):** várias chamadas que recebem `R` no mesmo método (`_log.LogInformation("...", cmd); await _m.SendAsync(cmd);`) geram uma ligação só, e `dispatchLinks` conta uma. A evidência fica na primeira chamada em que `R` é o **primeiro** argumento (APIs de entrega recebem o request primeiro; logs recebem o template primeiro); sem nenhuma assim, na primeira ocorrência. Se alguma ocorrência for `AMBIGUOUS`, a ligação é `AMBIGUOUS`.
 - Sem aresta: `R` externo, `R` sem handler local, argumento sem tipo resolvido (`var x = Fabricar()`).
 - **Desvios aceitos:** `var x = new T { ... }` (inicializador sem parênteses) passa a tipar `x` como `T`, também para chamadas comuns. Um handler que repassa o próprio request não ganha `dispatches` para si mesmo.
 
@@ -94,7 +95,7 @@ Hierarquia, `new T().M()` e interface → implementação existem desde a 0.2.0.
 | Motivo | Quando |
 | --- | --- |
 | `externalType` | o tipo do receptor (declarado, estático ou `new T()`) está fora do checkout, ou `base.M` com base externa |
-| `untypedReceiver` | receptor sem tipo conhecido, ou membro de outra expressão (resultado de chamada, cadeia `?.`) |
+| `untypedReceiver` | receptor sem tipo conhecido, membro de outra expressão (resultado de chamada, cadeia `?.`), ou receptor qualificado por alias que termina em `::` (`alias::M()`, `alias::T.M()`, `global::T.M()`) |
 | `noLocalCandidate` | tipo local (ou chamada sem receptor) que não declara o método, ou `base.M` com todos os candidatos descartados |
 | `discardedIncompatible` | havia homônimos, e o filtro de aplicabilidade descartou todos |
 

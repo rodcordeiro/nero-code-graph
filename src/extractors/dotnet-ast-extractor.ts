@@ -1000,6 +1000,24 @@ export class DotnetAstExtractor implements Extractor {
     const hierarchy = indexHierarchy(sources);
     const unresolvedBases = emitTypeRelations(sources, hierarchy, classId, methodId, addEdge);
     const requestHandlers = indexRequestHandlers(sources, hierarchy);
+    /**
+     * Request → handler links, one per (caller, `Handle`) pair (ADR-0004). Evidence: the first call
+     * taking the request as its first argument (delivery APIs take the request first; logs take a
+     * template first), else the first occurrence. `AMBIGUOUS` wins over `INFERRED` within a pair.
+     */
+    const requestDispatches = new Map<string, { edge: GraphEdge; firstArgument: boolean }>();
+    const addRequestDispatch = (edge: GraphEdge, firstArgument: boolean) => {
+      const key = `${edge.from}|${edge.to}`;
+      const previous = requestDispatches.get(key);
+      if (!previous) {
+        requestDispatches.set(key, { edge, firstArgument });
+        return;
+      }
+      if (edge.provenance === "AMBIGUOUS") previous.edge.provenance = "AMBIGUOUS";
+      if (firstArgument && !previous.firstArgument) {
+        requestDispatches.set(key, { edge: { ...edge, provenance: previous.edge.provenance }, firstArgument });
+      }
+    };
     // Call sites that emit no `calls` edge, by reason (spec 002, story 48).
     const unresolvedCalls: Record<UnresolvedCallReason, number> =
       { untypedReceiver: 0, externalType: 0, noLocalCandidate: 0, discardedIncompatible: 0 };
@@ -1173,6 +1191,8 @@ export class DotnetAstExtractor implements Extractor {
         const emitRequestDispatches = (open: number, close: number, offset: number) => {
           if (!requestHandlers.size) return;
           for (const [start, end] of argumentRanges(text, open, close)) {
+            // Masked literals leave blank ranges, so "first" is read on the raw source.
+            const firstArgument = !source.raw.slice(open + 1, start).trim();
             const value = text.slice(start, end).trim();
             let type: string | null = null;
             if (/^(?:this\.)?[A-Za-z_]\w*$/.test(value)) type = bindingType(value, offset, 1);
@@ -1187,8 +1207,8 @@ export class DotnetAstExtractor implements Extractor {
             const ids = new Set(handlers.map(target => methodId(target.source, target.method)));
             const certain = ids.size === 1 && idCounts.get([...ids][0]) === 1 && idCounts.get(methodId(source, caller)) === 1;
             for (const to of ids) {
-              addEdge({ from: methodId(source, caller), to, kind: "dispatches", provenance: certain ? "INFERRED" : "AMBIGUOUS",
-                evidence: { file: source.path, line: lineAt(text, offset) } });
+              addRequestDispatch({ from: methodId(source, caller), to, kind: "dispatches", provenance: certain ? "INFERRED" : "AMBIGUOUS",
+                evidence: { file: source.path, line: lineAt(text, offset) } }, firstArgument);
             }
           }
         };
@@ -1257,9 +1277,10 @@ export class DotnetAstExtractor implements Extractor {
           let created: { type: string; start: number } | null = null;
           if (/(?:\.|::)\s*$/.test(prefix)) {
             const dot = lastNonSpace(text, offset - 1);
-            // Member of another expression (call result, `?.` chain): the extractor has no receiver type.
+            // Member of another expression (call result, `?.` chain) or alias-qualified (`alias::M()`,
+            // `alias::T.M()`, `global::T.M()`): the extractor has no receiver type.
             if (call[1] || text[dot] !== "." || text[dot - 1] === "?" || text[dot - 1] === ":") {
-              if (text[dot - 1] !== ":") unresolvedCalls.untypedReceiver++;
+              unresolvedCalls.untypedReceiver++;
               continue;
             }
             created = createdTypeBefore(text, lastNonSpace(text, dot - 1));
@@ -1303,6 +1324,7 @@ export class DotnetAstExtractor implements Extractor {
         }
       }
     }
+    for (const { edge } of requestDispatches.values()) addEdge(edge);
     const nodes = [...nodeMap.values()];
     const edges = [...edgeMap.values()];
     const withoutCalls = classifyMethodsWithoutCalls(sources, hierarchy, methodId, edges);

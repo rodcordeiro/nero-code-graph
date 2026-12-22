@@ -147,3 +147,45 @@ describe("C# request -> handler dispatch via CodeGraph", () => {
     expect(await hops(cg, { nodeId: "method:PedidosController.cs#Criar", direction: "outgoing", provenanceFilter: ["EXTRACTED"] })).toEqual([]);
   });
 });
+
+describe("C# request -> handler: one link per (caller, Handle) pair (ADR-0004)", () => {
+  const requests = {
+    "Criar.cs": "namespace Demo.App; public class Criar : IRequest { }",
+    "CriarHandler.cs": `namespace Demo.App;
+public class CriarHandler : IRequestHandler<Criar> {
+  public Task Handle(Criar request, CancellationToken ct) => Task.CompletedTask;
+}`,
+  };
+
+  it("emits a single dispatches with evidence on the call that takes the request first, not on the log", async () => {
+    const cg = await graph({ ...requests,
+      "CriarController.cs": `namespace Demo.App;
+public class CriarController {
+  private readonly ILogger _log;
+  private readonly IMediator _m;
+  public async Task Post(Criar cmd) {
+    _log.LogInformation("recebido {Cmd}", cmd);
+    await _m.SendAsync(cmd);
+    await _m.SendAsync(cmd);
+  }
+}` });
+    expect(await hops(cg, { nodeId: "method:CriarController.cs#Post", direction: "outgoing", relationFilter: ["dispatches"] }))
+      .toEqual([expect.objectContaining({ to: "method:CriarHandler.cs#Handle", provenance: "INFERRED",
+        evidence: { file: "CriarController.cs", line: 7 } })]);
+    expect((await cg.status()).quality?.dispatchLinks).toBe(1);
+  });
+
+  it("falls back to the first occurrence when no call takes the request as its first argument", async () => {
+    const cg = await graph({ ...requests,
+      "CriarController.cs": `namespace Demo.App;
+public class CriarController {
+  private readonly ILogger _log;
+  public void Post(Criar cmd) {
+    _log.LogInformation("a {Cmd}", cmd);
+    _log.LogWarning("b {Cmd}", cmd);
+  }
+}` });
+    expect(await hops(cg, { nodeId: "method:CriarController.cs#Post", direction: "outgoing", relationFilter: ["dispatches"] }))
+      .toEqual([expect.objectContaining({ to: "method:CriarHandler.cs#Handle", evidence: { file: "CriarController.cs", line: 5 } })]);
+  });
+});

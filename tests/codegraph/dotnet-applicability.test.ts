@@ -131,6 +131,24 @@ public class Caller {
     });
   });
 
+  it("counts a receiver ending in `::` (alias-qualified) as untypedReceiver", async () => {
+    const cg = await graph({
+      "Caller.cs": `namespace Demo;
+using Lib = Other.Library;
+public class Caller {
+  public void Run() {
+    Lib::Execute();
+    Lib::Tool.Execute();
+    global::Demo.Helper.Execute();
+  }
+}`,
+    });
+    expect(await callees(cg, "method:Caller.cs#Run")).toEqual([]);
+    expect(await unresolved(cg)).toEqual({
+      untypedReceiver: 3, externalType: 0, noLocalCandidate: 0, discardedIncompatible: 0,
+    });
+  });
+
   it("counts nothing when every call site resolves", async () => {
     const cg = await graph({
       "Caller.cs": "namespace Demo; public class Caller { public void Run() { Stop(); } public void Stop() {} }",
