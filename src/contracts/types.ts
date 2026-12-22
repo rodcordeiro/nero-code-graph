@@ -35,6 +35,11 @@ export type GraphNode = {
   name: string;
   location: SourceLocation;
   language?: string;
+  /**
+   * `class`/`method` only, emitted only when `true`: the node is test code (spec 003). Absent means
+   * production or not measured by the extractor.
+   */
+  testCode?: boolean;
 };
 
 export type GraphEdge = {

@@ -53,7 +53,7 @@ export function createMcpServer(options: McpHostOptions): McpServer {
   server.registerTool(
     "cg_query_graph",
     {
-      description: "Query the code graph by keywords (paginated; default limit 25, maximum 100). Follow payload.page.nextCursor for remaining results.",
+      description: "Query the code graph by keywords (paginated; default limit 25, maximum 100). Follow payload.page.nextCursor for remaining results. testCodeFilter: production | test | both (default).",
       inputSchema: querySchema,
       annotations: { readOnlyHint: true },
     },
@@ -73,7 +73,7 @@ export function createMcpServer(options: McpHostOptions): McpServer {
   server.registerTool(
     "cg_get_neighbors",
     {
-      description: "1-hop neighbors with optional relation/provenance filters.",
+      description: "1-hop neighbors with optional relation/provenance/testCode filters (testCodeFilter: production | test | both).",
       inputSchema: neighborsSchema,
       annotations: { readOnlyHint: true },
     },

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { MAX_QUERY_LIMIT, type CodeGraph } from "../codegraph/code-graph.js";
+import { MAX_QUERY_LIMIT, type CodeGraph, type TestCodeFilter } from "../codegraph/code-graph.js";
 import type { EdgeKind, Provenance } from "../contracts/types.js";
 
 export type McpHostOptions = {
@@ -97,6 +97,7 @@ export class CodeGraphMcpHost {
     allowStale?: boolean;
     limit?: number;
     cursor?: string;
+    testCodeFilter?: TestCodeFilter;
   }) {
     try {
       return jsonResult(
@@ -104,6 +105,7 @@ export class CodeGraphMcpHost {
           allowStale: args.allowStale,
           limit: args.limit,
           cursor: args.cursor,
+          testCodeFilter: args.testCodeFilter,
         }),
       );
     } catch (e) {
@@ -126,6 +128,7 @@ export class CodeGraphMcpHost {
     direction?: "outgoing" | "incoming" | "both";
     relationFilter?: EdgeKind[];
     provenanceFilter?: Provenance[];
+    testCodeFilter?: TestCodeFilter;
     allowStale?: boolean;
   }) {
     try {
@@ -152,6 +155,9 @@ export class CodeGraphMcpHost {
   }
 }
 
+/** Test-code filter (spec 003): production only, test only, or both (default). */
+const testCodeFilterSchema = z.enum(["production", "test", "both"]).optional();
+
 export const generateSchema = {
   repoKey: z.string().optional(),
   rootLabel: z.string().optional(),
@@ -162,6 +168,7 @@ export const querySchema = {
   allowStale: z.boolean().optional(),
   limit: z.number().int().min(1).max(MAX_QUERY_LIMIT).optional(),
   cursor: z.string().min(1).max(512).optional(),
+  testCodeFilter: testCodeFilterSchema,
 };
 
 export const nodeSchema = {
@@ -181,6 +188,7 @@ export const neighborsSchema = {
   provenanceFilter: z
     .array(z.enum(["EXTRACTED", "INFERRED", "AMBIGUOUS"]))
     .optional(),
+  testCodeFilter: testCodeFilterSchema,
   allowStale: z.boolean().optional(),
 };
 
