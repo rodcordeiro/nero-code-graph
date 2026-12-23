@@ -19,7 +19,10 @@ export type MethodResolution = {
   resolved: boolean;
   /** Local `method` nodes among the declarations; empty for external or non-node targets. */
   ids: string[];
-  /** One declared target: a single node id, and no declaration outside the graph. */
+  /**
+   * One declared target, and the name is sure to reach it: a single node id, no declaration outside
+   * the graph and no mapped type in between.
+   */
   single: boolean;
 };
 
@@ -46,12 +49,34 @@ export function declaredType(type: ts.Type): ts.Type {
  * Resolves a name to local `method` nodes through the checker, following import and re-export
  * aliases. Several declarations (union, intersection, merged interfaces) give several ids.
  */
-export function resolveMethod(name: ts.Node, checker: ts.TypeChecker, draft: GraphDraft): MethodResolution {
+export function resolveMethod(name: CalledName, checker: ts.TypeChecker, draft: GraphDraft): MethodResolution {
   const symbol = symbolAt(name, checker);
   if (!symbol) return { resolved: false, ids: [], single: false };
   const targets = new Set((symbol.declarations ?? []).map((declaration) => draft.methodIdOf(declaration)));
   const ids = [...targets].filter((id) => id !== undefined);
-  return { resolved: true, ids, single: targets.size === 1 && ids.length === 1 };
+  const single = targets.size === 1 && ids.length === 1 && !isMappedMember(name, checker);
+  return { resolved: true, ids, single };
+}
+
+/**
+ * Whether `x.m` takes `m` from a mapped type (`Pick`, `Partial`, `Remote<T>`). The checker gives such
+ * a member the declarations of the original one, but the value may be any object of that shape.
+ */
+function isMappedMember(name: CalledName, checker: ts.TypeChecker): boolean {
+  const receiver = receiverOf(name);
+  return receiver !== undefined && !ts.isPrivateIdentifier(name) &&
+    hasMappedMember(checker.getTypeAtLocation(receiver), name.text, checker);
+}
+
+function hasMappedMember(type: ts.Type, name: string, checker: ts.TypeChecker): boolean {
+  const owner = checker.getApparentType(type.getNonNullableType());
+  if (!checker.getPropertyOfType(owner, name)) return false;
+  if (owner.isUnionOrIntersection()) return owner.types.some((member) => hasMappedMember(member, name, checker));
+  const declared = declaredType(owner);
+  if (((declared as Partial<ts.ObjectType>).objectFlags ?? 0) & ts.ObjectFlags.Mapped) return true;
+  // A class or interface may inherit the member from a mapped type.
+  return declared.isClassOrInterface() && !declared.symbol.members?.has(ts.escapeLeadingUnderscores(name)) &&
+    checker.getBaseTypes(declared).some((base) => hasMappedMember(base, name, checker));
 }
 
 /**
