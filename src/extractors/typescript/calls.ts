@@ -37,7 +37,7 @@ export function collectCalls(
     }
     const { resolved, ids, single } = resolveMethod(name, checker, draft);
     const isSuper = receiverOf(name)?.kind === ts.SyntaxKind.SuperKeyword;
-    const homonyms = resolved || isSuper ? [] : candidates(name, draft, imported);
+    const homonyms = resolved || isSuper ? [] : candidates(name, draft, checker, imported);
     const targets = isSuper ? inheritedMethods(name, ids, draft, hierarchy)
       : resolved ? ids : homonyms.filter((id) => isApplicable(call, id, draft, checker));
     for (const id of targets) addCall(call, caller, id, single);
@@ -73,8 +73,17 @@ function calledName(callee: ts.Expression): CalledName | undefined {
 /**
  * Methods an unresolved `x.m()` could reach: homonyms in the imported files. A bare `m()` or a
  * `#private` name cannot reach a member of another file, and `x.m()` cannot reach a free function.
+ * A receiver whose type is known, and lacks the member, has no candidate either.
  */
-function candidates(name: CalledName, draft: GraphDraft, imported: ReadonlySet<string>): string[] {
-  if (ts.isPrivateIdentifier(name) || !receiverOf(name)) return [];
+function candidates(
+  name: CalledName,
+  draft: GraphDraft,
+  checker: ts.TypeChecker,
+  imported: ReadonlySet<string>,
+): string[] {
+  const receiver = receiverOf(name);
+  if (ts.isPrivateIdentifier(name) || !receiver) return [];
+  // A type that is not found (package not installed) is `any` for the checker.
+  if (!(checker.getTypeAtLocation(receiver).flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown))) return [];
   return [...imported].flatMap((abs) => draft.memberNamed(abs, name.text) ?? []);
 }
