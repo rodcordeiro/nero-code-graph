@@ -14,6 +14,6 @@ A ligação `dispatches` de um método de interface para a sua implementação (
 
 ## Consequências
 
-- **`dispatches` difere de `calls`:** `calls` tem uma aresta por ponto de chamada (mesmo `from`/`to`, linhas diferentes), e `dispatches` tem uma por par. A regra está nas garantias de proveniência (`.agents/references/contracts.md`).
+- **`dispatches` difere de `calls`:** `calls` tem uma aresta por ponto de chamada (mesmo `from`/`to`, linhas diferentes), e `dispatches` tem uma por par. A exceção é o method group, que tem uma aresta por ponto de referência, não por par. A regra está nas garantias de proveniência (`.agents/references/contracts.md`).
 - **Com implementação herdada por várias classes, a evidência é a do primeiro implementador** na ordem de varredura (arquivos ordenados por caminho). Para listar os outros, siga `inherits` a partir da base.
 - **Reversível:** trocar a regra exige só subir a versão do extrator e regenerar os artefatos.

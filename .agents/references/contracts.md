@@ -46,7 +46,7 @@ As garantias valem igual para `dotnet-ast` e `typescript-ast` ≥ 0.3.0; a suít
 | Sobrecarga | declarações colapsam num id: `AMBIGUOUS` | assinaturas + implementação são um nó e um alvo só: chamada `EXTRACTED`, method group `INFERRED` |
 | Chamada à base com hierarquia incerta | candidatos `AMBIGUOUS` filtrados por aridade (desvio aceito, spec 002, história 9) | nunca há candidatos: sem aresta |
 | Encadeamento (`f(x).m()`, `x?.m()`) | receptor sem tipo | resolve pelo tipo |
-| Receptor sem tipo: onde buscar homônimos | arquivos alcançáveis por `using`/namespace | arquivos importados diretamente (`import`, não `export ... from`); nunca função de topo nem `#privado` |
+| Receptor sem tipo: onde buscar homônimos | arquivos alcançáveis por `using`/namespace | só arquivos importados diretamente (`import`): não atravessa barrel nem olha o próprio arquivo; nunca função de topo nem `#privado` |
 | União ou interseção com várias declarações | n/a | `AMBIGUOUS` para cada declaração local |
 | `imports` | por uso de tipo ([ADR-0005](../../docs/ADRs/0005-imports-dotnet-por-uso-de-tipo.md)) | por `import` e `export ... from` de fonte do grafo, inclusive `import type` |
 | Atributos, `testCode`, nós de dados e `channel` | sim | não produz |
@@ -63,7 +63,7 @@ A tabela vale para as duas linguagens. Os detalhes que a seguem são do C# ([spe
 | `implements` | classe/record/struct → interface local | idem |
 | `dispatches` interface → implementação | método de interface → implementação local | sempre `INFERRED`; uma aresta por par (interface, implementação), com evidência na declaração da classe implementadora ([ADR-0004](../../docs/ADRs/0004-evidencia-de-dispatches-por-implementador.md)) |
 | `dispatches` request → handler | método que entrega → `Handle` do handler | `INFERRED` com um handler local; `AMBIGUOUS` com mais de um ou id colapsado; uma aresta por par (chamador, `Handle`), com evidência na primeira chamada que recebe o request como primeiro argumento ou, sem nenhuma, na primeira ocorrência ([ADR-0004](../../docs/ADRs/0004-evidencia-de-dispatches-por-implementador.md)) |
-| `dispatches` method group | método que passa o callback → método referenciado | `INFERRED` com um alvo local; `AMBIGUOUS` com mais de um (sobrecarga, id colapsado); evidência na linha da expressão |
+| `dispatches` method group | método que passa o callback → método referenciado | `INFERRED` com um alvo local; `AMBIGUOUS` com mais de um (sobrecarga, id colapsado); uma aresta por ponto de referência, com evidência na linha da expressão |
 | `calls` sobre `new T(...)` e dentro de interpoladas | chamador → alvo | mesmas regras das chamadas comuns |
 
 - **Nenhum `dispatches` é `EXTRACTED`.** Quem filtra `EXTRACTED` recebe `inherits`/`implements` e as novas `calls` (`new T().M()`, furos de interpoladas), e nenhuma ligação candidata. **Quem não filtra** vê `dispatches` em `cg_get_neighbors`, `cg_query_graph` e `cg_shortest_path`, que atravessa porta → adaptador, entrada → handler e registro → callback. Trate esses saltos como candidatos, não como prova do que executa.
@@ -284,7 +284,7 @@ A 0.3.0 entrega a [spec 006](../../docs/specs/006.typescript-paridade-dotnet.md)
 **Imports e tsconfig**
 
 - Só o `tsconfig.json` da raiz do bound root e a cadeia de `extends` **dentro** dele são lidos; um `extends` para fora é ignorado e o resto vale. `references`, tsconfig aninhados e `jsconfig.json` não são lidos. Ausente ou malformado: opções padrão (NodeNext, sem `strict`).
-- Valem as opções de resolução de módulo (`paths`, `baseUrl`, `module`, `moduleResolution`...) e de tipos (`strict`, `lib`, `target`...). `include`, `files`, `exclude`, `types` e `allowJs` não: as fontes são todo `.ts`/`.tsx`/`.mts`/`.cts` fora de `node_modules` e `dist`.
+- Valem as opções de resolução de módulo (`paths`, `baseUrl`, `module`, `moduleResolution`...) e de tipos (`strict`, `lib`, `target`...). `include`, `files`, `exclude`, `types` e `allowJs` não: as fontes são todo `.ts`/`.tsx`/`.mts`/`.cts` fora de `node_modules` e `dist`. Cada diretório real entra uma vez, pelo caminho próprio; um import por link interno aponta para ele.
 - O tsconfig muda o resultado do checker. Por exemplo, `lib` sem `DOM` deixa `console` sem tipo (`@types` globais não são carregados), e a chamada passa de `externalType` para `untypedReceiver`.
 - O programa só lê dentro do bound root, pela localização real (links não escapam), e a lib padrão do TypeScript. Pacote instalado no `node_modules` do bound root é lido para tipos, sem virar nó.
 - Import de arquivo que não é fonte do grafo (`./data.json`, `./x.js` sem `.ts`, `dist/`) não gera aresta: toda ponta de aresta é um nó do documento. `import()`, `require` e `import x = require()` não geram `imports`.
@@ -293,8 +293,12 @@ A 0.3.0 entrega a [spec 006](../../docs/specs/006.typescript-paridade-dotnet.md)
 **Chamadas e `dispatches`**
 
 - Decorators não contam como chamada do método que decoram.
+- **Resolvido, mas não certo:** nestes casos a chamada sai `AMBIGUOUS`, e o method group também:
+  - membro vindo de tipo mapeado (`Pick`, `Partial`, `Readonly`, `Remote<T>`), mesmo herdado ou em união/interseção: o valor pode ser outro objeto da mesma forma. Membro de classe genérica instanciada segue `EXTRACTED`;
+  - `let` de topo ou propriedade de classe inicializados com função e reatribuídos em qualquer fonte do checkout, inclusive por desestruturação. Sem reatribuição, segue `EXTRACTED`. Não contam: troca de um **método** (`this.m = this.m.bind(this)`), `Object.assign` e escrita por receptor `any`;
+  - função que dois módulos exportam para o mesmo barrel com `export *`: uma aresta para cada alvo. Uma **classe** nesse conflito ainda resolve para o primeiro módulo (o `tsc` já recusa esse barrel, TS2308).
 - **Interface → implementação:** exige `implements` explícito, direto ou por base ou interface local. O checker decide se o membro é atribuível ao da interface, e por isso uma implementação com menos parâmetros conta. Implementação só estrutural não é ligada.
-- **Comando → handler:** o handler é a classe que declara, ela mesma, `execute` ou `handle` (método herdado não conta) e recebe o comando como primeiro argumento genérico de uma base (`ICommandHandler<C>`, qualquer nome) ou em um decorator de classe cujo nome exportado termina em `Handler` (`@CommandHandler(C)`, `@EventsHandler(C, D)`). O comando é uma classe local, reconhecida pela declaração, nunca pela forma. _Hipótese:_ os checkouts-alvo usam o CQRS do NestJS.
+- **Comando → handler:** o handler é a classe que declara, ela mesma, `execute` ou `handle` (método herdado não conta) e recebe o comando como primeiro argumento genérico de uma base (`ICommandHandler<C>`, qualquer nome) ou em um decorator de classe cujo nome exportado termina em `Handler` (`@CommandHandler(C)`, `@EventsHandler(C, D)`). O comando é uma classe ou interface local, ou um type alias que leva a uma delas, reconhecida pela declaração, nunca pela forma: alias de objeto literal (`type C = { id: number }`) não liga. _Hipótese:_ os checkouts-alvo usam o CQRS do NestJS.
 - **Method group:** referência passada como argumento (também de `new`), em `m.bind(...)`, atribuída a propriedade, em atributo JSX ou em propriedade de objeto literal entregue assim. Variável local, leitura de acessor e receptor sem tipo não ligam. Registro em construtor ou no nível do módulo não gera ligação, porque não há método de origem.
 
 **Fora do escopo:** `.js`/`.jsx`, componentes JSX como nós, nós para tipos externos, enum e type alias, protótipos e a leitura do container de DI.
