@@ -58,7 +58,11 @@ export function interfaceMethodsWithoutImplementation(draft: GraphDraft): Sample
   return sampled([...without]);
 }
 
-/** Every local interface up the base lists of the class, of its local bases and of the interfaces themselves. */
+/**
+ * Every local interface up the base lists of the class, of its local bases and of the interfaces
+ * themselves. Each item of a base list walks a declaration once, however many paths lead to it: the
+ * type it is seen as is that of the item, so another path would find the same ports.
+ */
 function portsOf(
   symbol: ts.Symbol,
   declaration: ts.ClassDeclaration,
@@ -66,20 +70,27 @@ function portsOf(
   hierarchy: Hierarchy,
 ): Port[] {
   const ports: Port[] = [];
-  const visit = (declared: TypeDeclaration, seenAs: ts.Type | undefined, instantiated: boolean, path: Set<ts.Node>) => {
-    if (path.has(declared)) return;
-    const within = new Set(path).add(declared);
-    if (seenAs && ts.isInterfaceDeclaration(declared)) ports.push({ declaration: declared, seenAs, instantiated });
-    const { base, implemented, extended } = hierarchy.basesOf(declared);
-    for (const target of [...implemented, ...extended, ...(seenAs && base ? [base] : [])]) {
-      const type = seenAs ?? checker.getTypeAtLocation(target.reference);
-      for (const next of target.declarations) visit(next, type, instantiated, within);
+  const addFrom = (start: TypeDeclaration, instantiated: boolean) => {
+    const { implemented, extended } = hierarchy.basesOf(start);
+    for (const item of [...implemented, ...extended]) {
+      const seenAs = checker.getTypeAtLocation(item.reference);
+      const visited = new Set([start]);
+      const visit = (declared: TypeDeclaration) => {
+        if (visited.has(declared)) return;
+        visited.add(declared);
+        if (ts.isInterfaceDeclaration(declared)) ports.push({ declaration: declared, seenAs, instantiated });
+        const bases = hierarchy.basesOf(declared);
+        for (const next of [...bases.implemented, ...bases.extended, ...(bases.base ? [bases.base] : [])]) {
+          next.declarations.forEach(visit);
+        }
+      };
+      item.declarations.forEach(visit);
     }
   };
-  for (const declared of typeDeclarations(symbol)) visit(declared, undefined, true, new Set());
+  for (const declared of typeDeclarations(symbol)) addFrom(declared, true);
   for (const base of hierarchy.baseChain(declaration)) {
     const generic = base.declarations.some((declared) => declared.typeParameters?.length);
-    for (const declared of base.declarations) visit(declared, undefined, !generic, new Set());
+    for (const declared of base.declarations) addFrom(declared, !generic);
   }
   return ports;
 }
