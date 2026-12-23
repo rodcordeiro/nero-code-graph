@@ -2,8 +2,8 @@ import ts from "typescript";
 import type { GraphEdge } from "../../contracts/types.js";
 import { decoratorName, nameOf } from "./decorators.js";
 import { lineOf, type GraphDraft, type SourceUnit } from "./graph-draft.js";
-import { isConcrete, ownInstanceMembers } from "./interface-dispatch.js";
-import { callerWithin, symbolAt } from "./resolve.js";
+import { isConcrete, ownInstanceMembers } from "./hierarchy.js";
+import { callerWithin, declaredType, symbolAt } from "./resolve.js";
 
 /** Class declaration of a command, query or event → the members that handle it. */
 export type CommandHandlers = ReadonlyMap<ts.Declaration, ReadonlySet<ts.Declaration>>;
@@ -71,9 +71,8 @@ export function collectCommandDispatches(
         const targets = [...(command && handlers.get(command) || [])].filter((target) => target !== within);
         const ids = new Set(targets.map((target) => draft.methodIdOf(target)!));
         for (const to of ids) {
-          const certain = ids.size === 1 && draft.isUniqueMethod(caller) && draft.isUniqueMethod(to);
           addLink({
-            from: caller, to, kind: "dispatches", provenance: certain ? "INFERRED" : "AMBIGUOUS",
+            from: caller, to, kind: "dispatches", provenance: draft.candidateProvenance(caller, to, ids.size === 1),
             evidence: { file: unit.file, line: lineOf(unit, node) },
           }, index === 0);
         }
@@ -87,8 +86,7 @@ export function collectCommandDispatches(
 
 /** Local class whose instances `type` stands for: by declaration, never by shape, and not the class value itself. */
 function commandOf(type: ts.Type, draft: GraphDraft): ts.Declaration | undefined {
-  const present = type.getNonNullableType();
-  const target = (present as Partial<ts.TypeReference>).target ?? present;
+  const target = declaredType(type.getNonNullableType());
   return target.isClass() ? localClass(target.symbol, draft) : undefined;
 }
 

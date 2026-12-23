@@ -1,17 +1,6 @@
 import ts from "typescript";
 import type { UnresolvedCallReason } from "../../contracts/types.js";
-import { symbolAt } from "./resolve.js";
-
-/** Name of the called member or function: `m` in `x.m()`, `x["m"]()` and `m()`. */
-export type CalledName = ts.MemberName | ts.StringLiteralLike;
-
-/** `x` in `x.m()` and `x["m"]()`; absent in `m()`. */
-export function receiverOf(name: CalledName): ts.Expression | undefined {
-  const { parent } = name;
-  const isMember = (ts.isPropertyAccessExpression(parent) && parent.name === name) ||
-    (ts.isElementAccessExpression(parent) && parent.argumentExpression === name);
-  return isMember ? parent.expression : undefined;
-}
+import { receiverOf, symbolAt, type CalledName } from "./resolve.js";
 
 /** `stats.unresolvedCalls`: call sites without a `calls` edge, by the reasons of the pack contract. */
 export class UnresolvedCalls {

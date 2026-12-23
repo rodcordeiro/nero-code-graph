@@ -1,9 +1,9 @@
 import ts from "typescript";
 import { isApplicable } from "./applicability.js";
 import { lineOf, type GraphDraft, type SourceUnit } from "./graph-draft.js";
-import type { Hierarchy } from "./hierarchy.js";
-import { callerWithin, resolveMethod } from "./resolve.js";
-import { receiverOf, type CalledName, type UnresolvedCalls } from "./unresolved-calls.js";
+import { inheritedMethods, type Hierarchy } from "./hierarchy.js";
+import { callerWithin, receiverOf, resolveMethod, type CalledName } from "./resolve.js";
+import type { UnresolvedCalls } from "./unresolved-calls.js";
 
 /**
  * Adds the `calls` edges of the file: one per call site, never two identical ones. A call inside a
@@ -68,19 +68,6 @@ function calledName(callee: ts.Expression): CalledName | undefined {
     return ts.isStringLiteralLike(callee.argumentExpression) ? callee.argumentExpression : undefined;
   }
   return ts.isIdentifier(callee) ? callee : undefined;
-}
-
-/**
- * Of the methods `super.m` resolves to, those declared up the local base classes. Past an external
- * base or a mixin nothing is certain: no edge, and never a candidate by name.
- */
-export function inheritedMethods(name: ts.Node, ids: string[], draft: GraphDraft, hierarchy: Hierarchy): string[] {
-  let scope = name.parent;
-  // In an object literal, `super` is the literal's prototype and not the base class.
-  while (scope && !ts.isClassLike(scope) && !ts.isObjectLiteralExpression(scope)) scope = scope.parent;
-  if (!scope || !ts.isClassLike(scope)) return [];
-  const bases = new Set<ts.Node>(hierarchy.baseChain(scope).flatMap((base) => base.declarations));
-  return ids.filter((id) => draft.declarationsOf(id).some((declaration) => bases.has(declaration.parent)));
 }
 
 /**

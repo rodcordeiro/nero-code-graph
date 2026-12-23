@@ -1,7 +1,10 @@
 import ts from "typescript";
-import { SAMPLE_LIMIT, type SampledCount } from "../../contracts/types.js";
+import type { SampledCount } from "../../contracts/types.js";
 import type { GraphDraft } from "./graph-draft.js";
-import type { Hierarchy, TypeDeclaration } from "./hierarchy.js";
+import {
+  classSymbol, hasModifier, isConcrete, ownInstanceMembers, typeDeclarations, type Hierarchy, type TypeDeclaration,
+} from "./hierarchy.js";
+import { sampled } from "./resolve.js";
 
 /** Local interface that a class declares to implement, directly or not. */
 type Port = {
@@ -55,37 +58,6 @@ export function interfaceMethodsWithoutImplementation(draft: GraphDraft): Sample
   return sampled([...without]);
 }
 
-/** Count of distinct `ids`, with the first ones in order as samples. */
-export function sampled(ids: readonly string[]): SampledCount {
-  return { count: ids.length, sampleIds: [...ids].sort().slice(0, SAMPLE_LIMIT) };
-}
-
-/** Instance members `declaration` itself declares under `name`; type-only (`declare`, merged interface) ones stay out. */
-export function ownInstanceMembers(
-  declaration: ts.ClassLikeDeclaration,
-  name: ts.__String,
-  checker: ts.TypeChecker,
-): ts.Declaration[] {
-  const declared = classSymbol(declaration, checker)?.members?.get(name)?.declarations ?? [];
-  return declared.filter((member) =>
-    !ts.isInterfaceDeclaration(member.parent) && !hasModifier(member, ts.ModifierFlags.Ambient));
-}
-
-/** Whether a class member has code that runs: not `abstract`, an overload signature or a bodiless field. */
-export function isConcrete(member: ts.Declaration): boolean {
-  if (ts.isPropertyDeclaration(member)) return member.initializer !== undefined;
-  return (ts.isMethodDeclaration(member) || ts.isAccessor(member)) && member.body !== undefined;
-}
-
-/** Symbol of a named class: its `members` are the instance ones, its `exports` the static ones. */
-export function classSymbol(declaration: ts.ClassLikeDeclaration, checker: ts.TypeChecker): ts.Symbol | undefined {
-  return declaration.name && checker.getSymbolAtLocation(declaration.name);
-}
-
-function hasModifier(declaration: ts.Declaration, flag: ts.ModifierFlags): boolean {
-  return (ts.getCombinedModifierFlags(declaration) & flag) !== 0;
-}
-
 /** Every local interface up the base lists of the class, of its local bases and of the interfaces themselves. */
 function portsOf(
   symbol: ts.Symbol,
@@ -104,9 +76,7 @@ function portsOf(
       for (const next of target.declarations) visit(next, type, instantiated, within);
     }
   };
-  const own = (symbol.declarations ?? []).filter((declared): declared is TypeDeclaration =>
-    ts.isClassLike(declared) || ts.isInterfaceDeclaration(declared));
-  for (const declared of own) visit(declared, undefined, true, new Set());
+  for (const declared of typeDeclarations(symbol)) visit(declared, undefined, true, new Set());
   for (const base of hierarchy.baseChain(declaration)) {
     const generic = base.declarations.some((declared) => declared.typeParameters?.length);
     for (const declared of base.declarations) visit(declared, undefined, !generic, new Set());
@@ -125,8 +95,7 @@ function implementationsOf(
   checker: ts.TypeChecker,
   hierarchy: Hierarchy,
 ): string[] {
-  const bases = hierarchy.baseChain(declaration).flatMap((base) => base.declarations.filter(ts.isClassLike));
-  for (const level of [declaration, ...bases]) {
+  for (const level of [declaration, ...hierarchy.baseClasses(declaration)]) {
     const members = ownInstanceMembers(level, name, checker);
     if (!members.length) continue;
     const implementing = members.filter((member) => isConcrete(member) &&

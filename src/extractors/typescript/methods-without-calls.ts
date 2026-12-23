@@ -2,8 +2,8 @@ import ts from "typescript";
 import type { MethodWithoutCallsReason, SampledCount } from "../../contracts/types.js";
 import { decoratorName } from "./decorators.js";
 import type { GraphDraft } from "./graph-draft.js";
-import type { Hierarchy } from "./hierarchy.js";
-import { classSymbol, sampled } from "./interface-dispatch.js";
+import { classSymbol, type Hierarchy } from "./hierarchy.js";
+import { sampled } from "./resolve.js";
 
 /** Decorators of methods that the framework calls: routes, messaging, scheduling and events. */
 const ENTRYPOINT_DECORATORS: ReadonlySet<string> = new Set([
@@ -96,7 +96,7 @@ function overriddenBase(
   if (name === undefined) return undefined;
   const flags = ts.getCombinedModifierFlags(member);
   const isStatic = (flags & ts.ModifierFlags.Static) !== 0;
-  const chain = hierarchy.baseChain(owner).flatMap((base) => base.declarations.filter(ts.isClassLike));
+  const chain = hierarchy.baseClasses(owner);
   const declaredLocally = chain.some((base) => {
     const symbol = classSymbol(base, checker);
     return (isStatic ? symbol?.exports : symbol?.members)?.has(name);

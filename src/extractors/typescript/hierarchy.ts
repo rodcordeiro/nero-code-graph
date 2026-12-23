@@ -1,7 +1,7 @@
 import ts from "typescript";
 import type { GraphEdge } from "../../contracts/types.js";
 import type { GraphDraft } from "./graph-draft.js";
-import { symbolAt } from "./resolve.js";
+import { declaredType, symbolAt } from "./resolve.js";
 
 /** Declaration with a base list. Class expressions have no node, but `super` inside them still resolves. */
 export type TypeDeclaration = ts.ClassLikeDeclaration | ts.InterfaceDeclaration;
@@ -67,6 +67,11 @@ export class Hierarchy {
     return chain;
   }
 
+  /** Class declarations of {@link baseChain}, nearest first: merged interfaces stay out. */
+  baseClasses(declaration: TypeDeclaration): ts.ClassLikeDeclaration[] {
+    return this.baseChain(declaration).flatMap((base) => base.declarations.filter(ts.isClassLike));
+  }
+
   /** `class extends X` needs the value of `X`: a variable is dynamic even when an interface shares its name. */
   private localClass(reference: ts.ExpressionWithTypeArguments): LocalType | undefined {
     const symbol = symbolAt(reference.expression, this.checker);
@@ -79,8 +84,7 @@ export class Hierarchy {
   private localType(reference: ts.ExpressionWithTypeArguments): LocalType | undefined {
     let symbol = symbolAt(reference.expression, this.checker);
     if (symbol && symbol.flags & ts.SymbolFlags.TypeAlias) {
-      const type = this.checker.getTypeAtLocation(reference);
-      const target = (type as Partial<ts.TypeReference>).target ?? type;
+      const target = declaredType(this.checker.getTypeAtLocation(reference));
       symbol = target.isClassOrInterface() ? target.symbol : undefined;
     }
     const declarations = typeDeclarations(symbol);
@@ -89,9 +93,50 @@ export class Hierarchy {
   }
 }
 
-function typeDeclarations(symbol: ts.Symbol | undefined): TypeDeclaration[] {
+/** Class and interface declarations of a symbol: more than one when they merge. */
+export function typeDeclarations(symbol: ts.Symbol | undefined): TypeDeclaration[] {
   return (symbol?.declarations ?? []).filter((declared): declared is TypeDeclaration =>
     ts.isClassLike(declared) || ts.isInterfaceDeclaration(declared));
+}
+
+/** Symbol of a named class: its `members` are the instance ones, its `exports` the static ones. */
+export function classSymbol(declaration: ts.ClassLikeDeclaration, checker: ts.TypeChecker): ts.Symbol | undefined {
+  return declaration.name && checker.getSymbolAtLocation(declaration.name);
+}
+
+/** Instance members `declaration` itself declares under `name`; type-only (`declare`, merged interface) ones stay out. */
+export function ownInstanceMembers(
+  declaration: ts.ClassLikeDeclaration,
+  name: ts.__String,
+  checker: ts.TypeChecker,
+): ts.Declaration[] {
+  const declared = classSymbol(declaration, checker)?.members?.get(name)?.declarations ?? [];
+  return declared.filter((member) =>
+    !ts.isInterfaceDeclaration(member.parent) && !hasModifier(member, ts.ModifierFlags.Ambient));
+}
+
+/** Whether a class member has code that runs: not `abstract`, an overload signature or a bodiless field. */
+export function isConcrete(member: ts.Declaration): boolean {
+  if (ts.isPropertyDeclaration(member)) return member.initializer !== undefined;
+  return (ts.isMethodDeclaration(member) || ts.isAccessor(member)) && member.body !== undefined;
+}
+
+/** Whether `declaration` has any of the modifiers in `flag`. */
+export function hasModifier(declaration: ts.Declaration, flag: ts.ModifierFlags): boolean {
+  return (ts.getCombinedModifierFlags(declaration) & flag) !== 0;
+}
+
+/**
+ * Of the methods `super.m` resolves to, those declared up the local base classes. Past an external
+ * base or a mixin nothing is certain: no edge, and never a candidate by name.
+ */
+export function inheritedMethods(name: ts.Node, ids: string[], draft: GraphDraft, hierarchy: Hierarchy): string[] {
+  let scope = name.parent;
+  // In an object literal, `super` is the literal's prototype and not the base class.
+  while (scope && !ts.isClassLike(scope) && !ts.isObjectLiteralExpression(scope)) scope = scope.parent;
+  if (!scope || !ts.isClassLike(scope)) return [];
+  const bases = new Set<ts.Node>(hierarchy.baseChain(scope).flatMap((base) => base.declarations));
+  return ids.filter((id) => draft.declarationsOf(id).some((declaration) => bases.has(declaration.parent)));
 }
 
 /**

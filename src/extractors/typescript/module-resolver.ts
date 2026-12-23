@@ -12,6 +12,9 @@ export type ModuleResolver = {
 };
 
 /**
+ * Resolver over the options of the bound tsconfig, with a fallback for relative specifiers that the
+ * configured mode rejects but a bundler or loader accepts.
+ *
  * @param host compiler host that already refuses to read outside the root.
  * @param files sources of the graph, absolute.
  */

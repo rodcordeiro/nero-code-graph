@@ -105,4 +105,12 @@ export class GraphDraft {
     const owner = this.ownerIds.get(id);
     return this.methodGroups.get(id)?.length === 1 && (owner === undefined || this.isUniqueClass(owner));
   }
+
+  /**
+   * Provenance of a `dispatches` link found at a reference or a delivery: never confirmed, and
+   * `AMBIGUOUS` with several targets (`single` false) or a collapsed id on either side.
+   */
+  candidateProvenance(from: string, to: string, single: boolean): "INFERRED" | "AMBIGUOUS" {
+    return single && this.isUniqueMethod(from) && this.isUniqueMethod(to) ? "INFERRED" : "AMBIGUOUS";
+  }
 }

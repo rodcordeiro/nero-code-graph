@@ -1,5 +1,17 @@
 import ts from "typescript";
+import { SAMPLE_LIMIT, type SampledCount } from "../../contracts/types.js";
 import type { GraphDraft } from "./graph-draft.js";
+
+/** Name of the called member or function: `m` in `x.m()`, `x["m"]()` and `m()`. */
+export type CalledName = ts.MemberName | ts.StringLiteralLike;
+
+/** `x` in `x.m()` and `x["m"]()`; absent in `m()`. */
+export function receiverOf(name: CalledName): ts.Expression | undefined {
+  const { parent } = name;
+  const isMember = (ts.isPropertyAccessExpression(parent) && parent.name === name) ||
+    (ts.isElementAccessExpression(parent) && parent.argumentExpression === name);
+  return isMember ? parent.expression : undefined;
+}
 
 /** What the checker says about a referenced name. */
 export type MethodResolution = {
@@ -25,6 +37,11 @@ export function symbolAt(name: ts.Node, checker: ts.TypeChecker): ts.Symbol | un
   return symbol && !checker.isUnknownSymbol(symbol) ? symbol : undefined;
 }
 
+/** Type as its declaration gives it: `Repo<T>` for the instantiated `Repo<User>`; other types come back as they are. */
+export function declaredType(type: ts.Type): ts.Type {
+  return (type as Partial<ts.TypeReference>).target ?? type;
+}
+
 /**
  * Resolves a name to local `method` nodes through the checker, following import and re-export
  * aliases. Several declarations (union, intersection, merged interfaces) give several ids.
@@ -48,4 +65,9 @@ export function callerWithin(node: ts.Node, outer: string | undefined, draft: Gr
   if (own) return own;
   return ts.isConstructorDeclaration(node) || ts.isPropertyDeclaration(node) || ts.isClassStaticBlockDeclaration(node) ||
     ts.isDecorator(node) ? undefined : outer;
+}
+
+/** Count of distinct `ids`, with the first ones in order as samples. */
+export function sampled(ids: readonly string[]): SampledCount {
+  return { count: ids.length, sampleIds: [...ids].sort().slice(0, SAMPLE_LIMIT) };
 }

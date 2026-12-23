@@ -7,25 +7,19 @@ import type { EdgeKind } from "../../src/contracts/types.js";
 import { DotnetAstExtractor } from "../../src/extractors/dotnet-ast-extractor.js";
 import { TypescriptAstExtractor } from "../../src/extractors/typescript-ast-extractor.js";
 
-/**
- * C#/TypeScript parity (spec 006, story 42): equivalent sources must give the same answer. A
- * scenario both languages support has `sources`; one that TypeScript still lacks has `pending`,
- * the backlog ticket that unlocks it. To unlock: replace `pending` with the sources and answer.
- */
-type Scenario = { name: string } & (
-  | { pending: number }
-  | {
-    /** File name without extension → source. Each scenario gets its own folder; use its own C# namespace. */
-    sources: Record<"csharp" | "typescript", Record<string, string>>;
-    relations?: EdgeKind[];
-    /** Kind of the nodes named in `expected`; `method` by default. */
-    nodes?: "class" | "method";
-    /** C# member name → its TypeScript name, when the languages' conventions fix different ones. */
-    typescriptNames?: Record<string, string>;
-    /** `File#symbol` → its outgoing edges as `File#symbol PROVENANCE`, in any order. */
-    expected: Record<string, string[]>;
-  }
-);
+/** C#/TypeScript parity (spec 006, story 42): equivalent sources must give the same answer. */
+type Scenario = {
+  name: string;
+  /** File name without extension → source. Each scenario gets its own folder; use its own C# namespace. */
+  sources: Record<"csharp" | "typescript", Record<string, string>>;
+  relations?: EdgeKind[];
+  /** Kind of the nodes named in `expected`; `method` by default. */
+  nodes?: "class" | "method";
+  /** C# member name → its TypeScript name, when the languages' conventions fix different ones. */
+  typescriptNames?: Record<string, string>;
+  /** `File#symbol` → its outgoing edges as `File#symbol PROVENANCE`, in any order. */
+  expected: Record<string, string[]>;
+};
 
 const scenarios: Scenario[] = [
   {
@@ -328,7 +322,6 @@ describe.each(["csharp", "typescript"] as const)("language parity: %s", (languag
   beforeAll(async () => {
     root = mkdtempSync(join(tmpdir(), `ncg-parity-${language}-`));
     scenarios.forEach((scenario, index) => {
-      if ("pending" in scenario) return;
       for (const [name, source] of Object.entries(scenario.sources[language])) {
         const path = join(root, `s${index}`, `${name}.${extension}`);
         mkdirSync(dirname(path), { recursive: true });
@@ -341,10 +334,6 @@ describe.each(["csharp", "typescript"] as const)("language parity: %s", (languag
   afterAll(() => rmSync(root, { recursive: true, force: true }));
 
   scenarios.forEach((scenario, index) => {
-    if ("pending" in scenario) {
-      if (language === "typescript") it.todo(`${scenario.name} (ticket ${scenario.pending})`);
-      return;
-    }
     it(scenario.name, async () => {
       const names = language === "typescript" ? scenario.typescriptNames : undefined;
       const nodeId = (symbol: string) => {

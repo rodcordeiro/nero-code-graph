@@ -1,7 +1,11 @@
 import { realpathSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
-/** True when `candidate` is `root` or below it, by path only (links are not followed). */
+/**
+ * True when `candidate` is `root` or below it, by path only (links are not followed). Not the same
+ * as the one of `store/project-artifact-store.ts`: this one resolves relative paths and follows the
+ * case sensitivity of the platform.
+ */
 export function isPathInsideRoot(root: string, candidate: string): boolean {
   const relPath = relative(resolve(root), resolve(candidate));
   return relPath === "" || (!relPath.startsWith("..") && !isAbsolute(relPath));
@@ -17,6 +21,10 @@ export type RootGuard = {
   realpath(path: string): string;
 };
 
+/**
+ * Guard of `boundRoot`, which must exist. Locations are read from disk once per path and kept for
+ * the life of the guard: use one guard per extraction.
+ */
 export function createRootGuard(boundRoot: string): RootGuard {
   const root = resolve(boundRoot);
   const realRoot = realpathSync.native(root);

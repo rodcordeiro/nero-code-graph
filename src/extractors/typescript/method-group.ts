@@ -1,9 +1,7 @@
 import ts from "typescript";
-import { inheritedMethods } from "./calls.js";
 import { lineOf, type GraphDraft, type SourceUnit } from "./graph-draft.js";
-import type { Hierarchy } from "./hierarchy.js";
-import { callerWithin, resolveMethod } from "./resolve.js";
-import { receiverOf } from "./unresolved-calls.js";
+import { inheritedMethods, type Hierarchy } from "./hierarchy.js";
+import { callerWithin, receiverOf, resolveMethod } from "./resolve.js";
 
 const ASSIGNMENTS: ReadonlySet<ts.SyntaxKind> = new Set([
   ts.SyntaxKind.EqualsToken,
@@ -35,9 +33,8 @@ export function collectMethodGroups(
         const key = `${caller}|${to}|${line}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        const certain = single && draft.isUniqueMethod(caller) && draft.isUniqueMethod(to);
         draft.edges.push({
-          from: caller, to, kind: "dispatches", provenance: certain ? "INFERRED" : "AMBIGUOUS",
+          from: caller, to, kind: "dispatches", provenance: draft.candidateProvenance(caller, to, single),
           evidence: { file: unit.file, line },
         });
       }
