@@ -29,6 +29,7 @@ export class GraphDraft {
   private readonly methodIds = new Map<ts.Node, string>();
   /** Method id → its logical declarations; more than one means a collapsed id. */
   private readonly methodGroups = new Map<string, (readonly ts.Declaration[])[]>();
+  private readonly reassigned = new Set<ts.Declaration>();
   private readonly ownerIds = new Map<string, string>();
   private readonly membersByFile = new Map<string, Map<string, string>>();
 
@@ -85,6 +86,16 @@ export class GraphDraft {
   /** Every AST declaration behind a `method` id, overload signatures and collapsed homonyms included. */
   declarationsOf(id: string): readonly ts.Declaration[] {
     return (this.methodGroups.get(id) ?? []).flat();
+  }
+
+  /** Records that some assignment gives `declaration` another value than its initializer. */
+  markReassigned(declaration: ts.Declaration): void {
+    this.reassigned.add(declaration);
+  }
+
+  /** Whether {@link markReassigned} was called for `declaration`: what it runs is not certain. */
+  isReassigned(declaration: ts.Declaration): boolean {
+    return this.reassigned.has(declaration);
   }
 
   /** Id of the member called `name` that other files can reach in the file at `abs`: no `#private`, no function. */

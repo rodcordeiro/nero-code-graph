@@ -12,6 +12,7 @@ import { collectMethodGroups } from "./typescript/method-group.js";
 import { classifyMethodsWithoutCalls } from "./typescript/methods-without-calls.js";
 import { collectNodes } from "./typescript/nodes.js";
 import { createBoundProgram, fingerprintTsSources, listTsFiles, rel } from "./typescript/program.js";
+import { collectReassignments } from "./typescript/reassignments.js";
 import { UnresolvedCalls } from "./typescript/unresolved-calls.js";
 
 export { fingerprintTsSources } from "./typescript/program.js";
@@ -60,6 +61,7 @@ export class TypescriptAstExtractor implements Extractor {
       importedBy.set(unit, collectImports(unit, draft, root, modules));
       collectNodes(unit, draft, checker);
     }
+    for (const unit of units) collectReassignments(unit, draft, checker);
     const hierarchy = new Hierarchy(draft, checker);
     const unresolvedBases = collectHierarchy(draft, hierarchy);
     const sources = new Set(units.map((unit) => unit.sf));

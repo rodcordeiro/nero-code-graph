@@ -1,14 +1,8 @@
 import ts from "typescript";
 import { lineOf, type GraphDraft, type SourceUnit } from "./graph-draft.js";
 import { inheritedMethods, type Hierarchy } from "./hierarchy.js";
+import { FUNCTION_ASSIGNMENTS } from "./reassignments.js";
 import { callerWithin, receiverOf, resolveMethod } from "./resolve.js";
-
-const ASSIGNMENTS: ReadonlySet<ts.SyntaxKind> = new Set([
-  ts.SyntaxKind.EqualsToken,
-  ts.SyntaxKind.QuestionQuestionEqualsToken,
-  ts.SyntaxKind.BarBarEqualsToken,
-  ts.SyntaxKind.AmpersandAmpersandEqualsToken,
-]);
 
 /**
  * Adds the `dispatches` edges of the file's method groups: a local method or function referenced
@@ -70,7 +64,7 @@ function isHandedOver(value: ts.Expression): boolean {
   if (ts.isCallExpression(parent) || ts.isNewExpression(parent)) return parent.arguments?.includes(outer) ?? false;
   if (ts.isPropertyAssignment(parent)) return parent.initializer === outer && isHandedOver(parent.parent);
   if (ts.isJsxExpression(parent)) return ts.isJsxAttribute(parent.parent);
-  return ts.isBinaryExpression(parent) && parent.right === outer && ASSIGNMENTS.has(parent.operatorToken.kind) &&
+  return ts.isBinaryExpression(parent) && parent.right === outer && FUNCTION_ASSIGNMENTS.has(parent.operatorToken.kind) &&
     (ts.isPropertyAccessExpression(parent.left) || ts.isElementAccessExpression(parent.left));
 }
 

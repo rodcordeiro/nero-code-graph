@@ -1,6 +1,7 @@
 import ts from "typescript";
 import { SAMPLE_LIMIT, type SampledCount } from "../../contracts/types.js";
 import type { GraphDraft } from "./graph-draft.js";
+import { exportTargets, moduleExports } from "./star-exports.js";
 
 /** Name of the called member or function: `m` in `x.m()`, `x["m"]()` and `m()`. */
 export type CalledName = ts.MemberName | ts.StringLiteralLike;
@@ -21,23 +22,43 @@ export type MethodResolution = {
   ids: string[];
   /**
    * One declared target, and the name is sure to reach it: a single node id, no declaration outside
-   * the graph and no mapped type in between.
+   * the graph, no assignment that replaces it and no mapped type in between.
    */
   single: boolean;
 };
 
 /** Symbol a name refers to, following import and re-export aliases; undefined when the checker has none. */
 export function symbolAt(name: ts.Node, checker: ts.TypeChecker): ts.Symbol | undefined {
+  let symbol = referenceAt(name, checker);
+  if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
+  return symbol && !checker.isUnknownSymbol(symbol) ? symbol : undefined;
+}
+
+/** Symbol of the name itself, which may be an import or re-export alias. */
+function referenceAt(name: ts.Node, checker: ts.TypeChecker): ts.Symbol | undefined {
   // In `{ m }` the name declares a property and references a value: only the value is a target.
-  let symbol = ts.isShorthandPropertyAssignment(name.parent)
+  const symbol = ts.isShorthandPropertyAssignment(name.parent)
     ? checker.getShorthandAssignmentValueSymbol(name.parent)
     : checker.getSymbolAtLocation(name);
   if (!symbol && ts.isStringLiteralLike(name) && ts.isElementAccessExpression(name.parent)) {
     // The checker looks `x["m"]` up in the type of `x` as it is, `undefined` included.
-    symbol = checker.getTypeAtLocation(name.parent.expression).getNonNullableType().getProperty(name.text);
+    return checker.getTypeAtLocation(name.parent.expression).getNonNullableType().getProperty(name.text);
   }
-  if (symbol && symbol.flags & ts.SymbolFlags.Alias) symbol = checker.getAliasedSymbol(symbol);
-  return symbol && !checker.isUnknownSymbol(symbol) ? symbol : undefined;
+  return symbol;
+}
+
+/** The exports a name may reach through conflicting `export *`, in `f` or `ns.f`; empty without a conflict. */
+function conflictingExports(name: CalledName, checker: ts.TypeChecker): ts.Symbol[] {
+  const receiver = receiverOf(name);
+  let targets: ts.Symbol[] = [];
+  if (!receiver) {
+    const reference = referenceAt(name, checker);
+    if (reference) targets = exportTargets(reference, checker);
+  } else {
+    const owner = symbolAt(ts.isPropertyAccessExpression(receiver) ? receiver.name : receiver, checker);
+    if (owner && owner.flags & ts.SymbolFlags.ValueModule) targets = moduleExports(owner, name.text, checker);
+  }
+  return targets.length > 1 ? targets : [];
 }
 
 /** Type as its declaration gives it: `Repo<T>` for the instantiated `Repo<User>`; other types come back as they are. */
@@ -47,14 +68,18 @@ export function declaredType(type: ts.Type): ts.Type {
 
 /**
  * Resolves a name to local `method` nodes through the checker, following import and re-export
- * aliases. Several declarations (union, intersection, merged interfaces) give several ids.
+ * aliases. Several declarations (union, intersection, merged interfaces, conflicting `export *`)
+ * give several ids.
  */
 export function resolveMethod(name: CalledName, checker: ts.TypeChecker, draft: GraphDraft): MethodResolution {
   const symbol = symbolAt(name, checker);
   if (!symbol) return { resolved: false, ids: [], single: false };
-  const targets = new Set((symbol.declarations ?? []).map((declaration) => draft.methodIdOf(declaration)));
+  const conflicting = conflictingExports(name, checker);
+  const declarations = (conflicting.length ? conflicting : [symbol]).flatMap((target) => target.declarations ?? []);
+  const targets = new Set(declarations.map((declaration) => draft.methodIdOf(declaration)));
   const ids = [...targets].filter((id) => id !== undefined);
-  const single = targets.size === 1 && ids.length === 1 && !isMappedMember(name, checker);
+  const single = targets.size === 1 && ids.length === 1 &&
+    !declarations.some((declaration) => draft.isReassigned(declaration)) && !isMappedMember(name, checker);
   return { resolved: true, ids, single };
 }
 

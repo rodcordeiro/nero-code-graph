@@ -65,3 +65,122 @@ export function bounded<T extends Repo<string>>(repo: T) { repo.find(); }
     expect(await edgesFrom(cg, "Caller.ts#bounded")).toEqual(["6 Repo.ts#find EXTRACTED"]);
   });
 });
+
+describe("TypeScript certainty: a reassigned target may run other code", () => {
+  it("marks calls and method groups of a reassigned `let` AMBIGUOUS, in every form of assignment", async () => {
+    const cg = await graph({
+      "lib.ts": `const other = () => {};
+export let plain = () => {};
+export let nested = () => {};
+export let short = () => {};
+export let listed = () => {};
+export let looped = () => {};
+export let kept = () => {};
+export function swap(source: any) {
+  (plain) = other;
+  ({ a: { nested = other }, short } = source);
+  [listed] = [other];
+  for (looped of [other]) {}
+  const kept = source; source.kept = kept;
+}
+`,
+      "Caller.ts": `import { plain, nested, short, listed, looped, kept } from "./lib.js";
+export function go() {
+  plain();
+  nested();
+  short();
+  listed();
+  looped();
+  kept();
+}
+export function register(on: any) { on(plain); on(kept); }
+`,
+    });
+    expect(await edgesFrom(cg, "Caller.ts#go")).toEqual([
+      "3 lib.ts#plain AMBIGUOUS",
+      "4 lib.ts#nested AMBIGUOUS",
+      "5 lib.ts#short AMBIGUOUS",
+      "6 lib.ts#listed AMBIGUOUS",
+      "7 lib.ts#looped AMBIGUOUS",
+      "8 lib.ts#kept EXTRACTED",
+    ]);
+    expect(await edgesFrom(cg, "Caller.ts#register", "dispatches")).toEqual([
+      "10 lib.ts#kept INFERRED",
+      "10 lib.ts#plain AMBIGUOUS",
+    ]);
+  });
+
+  it("marks a function property AMBIGUOUS when any file reassigns it, and only that one", async () => {
+    const cg = await graph({
+      "A.ts": `export class A<T> {
+  own = (x?: T) => {};
+  outside = () => {};
+  kept = () => {};
+  constructor(other?: () => void) { if (other) this.own = other; }
+}
+`,
+      "Caller.ts": `import { A } from "./A.js";
+export function go(a: A<string>) {
+  a.own();
+  a.outside();
+  a.kept();
+}
+`,
+      "Z.ts": `import { A } from "./A.js";
+export function patch(a: A<number>) { a["outside"] = () => {}; const { kept } = a; }
+`,
+    });
+    expect(await edgesFrom(cg, "Caller.ts#go")).toEqual([
+      "3 A.ts#own AMBIGUOUS",
+      "4 A.ts#outside AMBIGUOUS",
+      "5 A.ts#kept EXTRACTED",
+    ]);
+  });
+});
+
+describe("TypeScript certainty: a barrel with conflicting `export *`", () => {
+  const modules = {
+    "a.ts": "export function f() {}\nexport function only() {}\n",
+    "b.ts": "export function f() {}\n",
+    "barrel.ts": "export * from './a.js';\nexport * from './b.js';\n",
+  };
+
+  it("gives every module that exports the name, never one of them as certain", async () => {
+    const cg = await graph({
+      ...modules,
+      "outer.ts": "export { f as renamed } from './barrel.js';\n",
+      "Caller.ts": `import { f as g, only } from "./barrel.js";
+import { renamed } from "./outer.js";
+import * as all from "./barrel.js";
+export function named() { g(); }
+export function chained() { renamed(); }
+export function namespaced() { all.f(); }
+export function register(on: any) { on(g); }
+export function single() { only(); all.only(); }
+`,
+    });
+    const both = (line: number) => [`${line} a.ts#f AMBIGUOUS`, `${line} b.ts#f AMBIGUOUS`];
+    expect(await edgesFrom(cg, "Caller.ts#named")).toEqual(both(4));
+    expect(await edgesFrom(cg, "Caller.ts#chained")).toEqual(both(5));
+    expect(await edgesFrom(cg, "Caller.ts#namespaced")).toEqual(both(6));
+    expect(await edgesFrom(cg, "Caller.ts#register", "dispatches")).toEqual(both(7));
+    expect(await edgesFrom(cg, "Caller.ts#single")).toEqual(["8 a.ts#only EXTRACTED"]);
+  });
+
+  it("keeps the call EXTRACTED when the barrel picks one or both paths lead to the same function", async () => {
+    const cg = await graph({
+      ...modules,
+      "picked.ts": "export * from './a.js';\nexport * from './b.js';\nexport { f } from './b.js';\n",
+      "again.ts": "export * from './a.js';\nexport * from './diamond.js';\n",
+      "diamond.ts": "export * from './a.js';\nexport * from './again.js';\n",
+      "Caller.ts": `import { f as picked } from "./picked.js";
+import { f as same } from "./diamond.js";
+export function go() {
+  picked();
+  same();
+}
+`,
+    });
+    expect(await edgesFrom(cg, "Caller.ts#go")).toEqual(["4 b.ts#f EXTRACTED", "5 a.ts#f EXTRACTED"]);
+  });
+});
