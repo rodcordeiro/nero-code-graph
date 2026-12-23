@@ -69,6 +69,22 @@ const scenarios: Scenario[] = [
     expected: { "Caller#Go": ["A#Run AMBIGUOUS"] },
   },
   {
+    name: "typed receiver whose local type lacks the member, with a homonym in another class",
+    sources: {
+      csharp: {
+        A: "namespace Lacking; public class A { public void Run() {} }",
+        Other: "namespace Lacking; public class Other { public void Walk() {} }",
+        Caller: "namespace Lacking; public class Caller { public void Go(Other x) { x.Run(); } }",
+      },
+      typescript: {
+        A: "export class A { Run() {} }",
+        Other: "export class Other { Walk() {} }",
+        Caller: "import { A } from './A.js'; import { Other } from './Other.js'; export class Caller { Go(x: Other) { x.Run(); } }",
+      },
+    },
+    expected: { "Caller#Go": [] },
+  },
+  {
     name: "caller id collapsed by two classes of one file",
     sources: {
       csharp: {

@@ -35,7 +35,7 @@ As garantias valem igual para `dotnet-ast` e `typescript-ast` ≥ 0.3.0; a suít
 - Chamada à própria classe resolve para ela. Chamadas em lambdas e funções aninhadas pertencem ao método que as contém. Chamadas e callbacks em construtores e inicializadores de campo ficam sem origem: não geram aresta.
 - Receptor tipado por interface aponta para o membro da interface. A implementação **não** é escolhida supondo o container de DI ([ADR-0002](../../docs/ADRs/0002-ligacoes-candidatas-entre-abstracoes.md)).
 - Chamada à base (`base.M()`, `super.m()`) só resolve dentro da hierarquia local ([spec](../../docs/specs/001.dotnet-chamadas-herdadas.md)); base externa fica sem aresta.
-- Alvo resolvido fora do checkout não gera aresta para um homônimo local. Receptor sem tipo só gera candidatos `AMBIGUOUS` que passam no filtro de aplicabilidade.
+- Receptor sem tipo só gera candidatos `AMBIGUOUS` que passam no filtro de aplicabilidade. Receptor de tipo local que não tem o membro não gera aresta.
 - Id colapsado no chamador ou no alvo nunca gera `EXTRACTED`.
 - **Uma aresta `calls` por ponto de chamada:** duas chamadas ao mesmo alvo em linhas distintas são duas arestas (mesmo `from`/`to`, `evidence` diferente). Isso é esperado, não duplicação. Arestas idênticas (mesma evidência) nunca se repetem.
 
@@ -45,8 +45,10 @@ As garantias valem igual para `dotnet-ast` e `typescript-ast` ≥ 0.3.0; a suít
 | --- | --- | --- |
 | Sobrecarga | declarações colapsam num id: `AMBIGUOUS` | assinaturas + implementação são um nó e um alvo só: chamada `EXTRACTED`, method group `INFERRED` |
 | Chamada à base com hierarquia incerta | candidatos `AMBIGUOUS` filtrados por aridade (desvio aceito, spec 002, história 9) | nunca há candidatos: sem aresta |
-| Encadeamento (`f(x).m()`, `x?.m()`) | receptor sem tipo | resolve pelo tipo |
+| Encadeamento (`f(x).m()`, `xs[0].m()`) | receptor sem tipo; `x?.m()` com `x` tipado resolve | resolve pelo tipo |
+| Método herdado de base local (`x.m()`, `this.m()` ou `m()`, sem `base.`) | sem aresta: conta em `noLocalCandidate` | resolve para a declaração na base |
 | Receptor sem tipo: onde buscar homônimos | arquivos alcançáveis por `using`/namespace | só arquivos importados diretamente (`import`): não atravessa barrel nem olha o próprio arquivo; nunca função de topo nem `#privado` |
+| Receptor de tipo externo com homônimo local | candidatos `AMBIGUOUS` (`new Externo().M()` não gera aresta) | sem aresta se o checker vê o tipo; candidatos `AMBIGUOUS` se o pacote não está instalado |
 | União ou interseção com várias declarações | n/a | `AMBIGUOUS` para cada declaração local |
 | `imports` | por uso de tipo ([ADR-0005](../../docs/ADRs/0005-imports-dotnet-por-uso-de-tipo.md)) | por `import` e `export ... from` de fonte do grafo, inclusive `import type` |
 | Atributos, `testCode`, nós de dados e `channel` | sim | não produz |
