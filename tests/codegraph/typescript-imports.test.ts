@@ -235,6 +235,40 @@ export class Caller { go(a: A, b: B, c: C, d: D) {
     expect(await importsOf(ws.cg, "Caller.ts")).toEqual(["1 file:packages/lib/Service.ts#Service.ts EXTRACTED"]);
     expect(await callsOf(ws.cg, "Caller.ts#go")).toEqual(["2 method:packages/lib/Service.ts#send EXTRACTED"]);
   });
+
+  it("lists each real directory once, under its own path, whatever links to it", async () => {
+    const ws = workspace({
+      "repo/lib/Service.ts": service,
+      "repo/dist/built/Built.ts": "export class Built { run(): void {} }\n",
+      "repo/Caller.ts": `import { Service } from "./alias/Service.js";
+import { Built } from "./built/Built.js";
+import { Built as Same } from "./other/built/Built";
+export class Caller { go(s: Service, b: Built, c: Same) {
+  s.send();
+  b.run();
+  c.run();
+} }
+`,
+    });
+    link(ws, "repo", "repo/again");
+    link(ws, "repo/lib", "repo/alias");
+    link(ws, "repo/dist/built", "repo/built");
+    link(ws, "repo/dist/built", "repo/other/built");
+    await ws.rebuild();
+    const files = (await ws.cg.load())!.nodes.filter((node) => node.kind === "file").map((node) => node.location!.file);
+    expect(files.sort()).toEqual(["Caller.ts", "built/Built.ts", "lib/Service.ts"]);
+    // An import through any link leads to the file that is in the graph.
+    expect(await importsOf(ws.cg, "Caller.ts")).toEqual([
+      "1 file:lib/Service.ts#Service.ts EXTRACTED",
+      "2 file:built/Built.ts#Built.ts EXTRACTED",
+      "3 file:built/Built.ts#Built.ts EXTRACTED",
+    ]);
+    expect(await callsOf(ws.cg, "Caller.ts#go")).toEqual([
+      "5 method:lib/Service.ts#send EXTRACTED",
+      "6 method:built/Built.ts#run EXTRACTED",
+      "7 method:built/Built.ts#run EXTRACTED",
+    ]);
+  });
 });
 
 describe("TypeScript imports: tsconfig lifecycle", () => {

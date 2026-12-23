@@ -26,15 +26,18 @@ export function createModuleResolver(
 ): ModuleResolver {
   const canonical = (path: string) => host.getCanonicalFileName(resolve(path));
   const sources = new Map(files.map((file) => [canonical(file), file]));
+  const sourcesByLocation = new Map(files.map((file) => [canonical(guard.realpath(file)), file]));
+  // The graph lists a directory once: a path through another link to it leads to the same source.
+  const sourceAt = (path: string) => sources.get(canonical(path)) ?? sourcesByLocation.get(canonical(guard.realpath(path)));
   const cache = ts.createModuleResolutionCache(guard.root, (name) => host.getCanonicalFileName(name), options);
 
   const resolveSpecifier: ModuleResolver["resolve"] = (specifier, from) => {
     const mode = ts.getModeForUsageLocation(from, specifier, options);
     const found = ts.resolveModuleName(specifier.text, from.fileName, options, host, cache, undefined, mode).resolvedModule;
-    if (found) return found;
+    if (found) return { ...found, resolvedFileName: sourceAt(found.resolvedFileName) ?? found.resolvedFileName };
     // The configured mode may demand what the code omits (extension, `/index`); the bundler or loader does not.
     const loose = relativeFile(guard, from.fileName, specifier.text);
-    const source = loose && sources.get(canonical(loose));
+    const source = loose && sourceAt(loose);
     return source ? { resolvedFileName: source, extension: tsExtension(source), isExternalLibraryImport: false } : undefined;
   };
 

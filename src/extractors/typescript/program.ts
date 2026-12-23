@@ -11,7 +11,11 @@ const CODE_EXTS = new Set([".ts", ".tsx", ".mts", ".cts"]);
 const isTsSource = (path: string) => CODE_EXTS.has(extname(path));
 const isPackageJson = (path: string) => basename(path) === "package.json";
 
-/** TS sources under `root` (absolute paths), without dependencies, build output and links that leave `root`. */
+/**
+ * TS sources under `root` (absolute paths), without dependencies, build output and links that leave
+ * `root`. A directory is listed once: under its own path, or that of the first link to it when its
+ * own is left out (a link into `dist`).
+ */
 export function listTsFiles(root: string): string[] {
   return listFiles(root, isTsSource);
 }
@@ -19,7 +23,13 @@ export function listTsFiles(root: string): string[] {
 function listFiles(root: string, accepts: (path: string) => boolean): string[] {
   const guard = createRootGuard(root);
   const out: string[] = [];
+  const visited = new Set<string>();
+  // Links wait for every real directory, so that they never take its place.
+  const links: string[] = [];
   const walk = (dir: string) => {
+    const real = guard.realpath(dir);
+    if (visited.has(real)) return;
+    visited.add(real);
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const { name } = entry;
       if (name === "node_modules" || name === "dist" || name === ".nero-code-graph") {
@@ -28,11 +38,15 @@ function listFiles(root: string, accepts: (path: string) => boolean): string[] {
       const full = join(dir, name);
       if (entry.isSymbolicLink() && !guard.contains(full)) continue;
       const st = entry.isSymbolicLink() ? statSync(full) : entry;
-      if (st.isDirectory()) walk(full);
-      else if (accepts(full)) out.push(full);
+      if (st.isDirectory()) {
+        if (entry.isSymbolicLink()) links.push(full);
+        else walk(full);
+      } else if (accepts(full)) out.push(full);
     }
   };
   walk(root);
+  // Walking a link may find others, which join the end of the list.
+  for (const link of links) walk(link);
   return out;
 }
 
