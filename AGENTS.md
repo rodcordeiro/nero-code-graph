@@ -37,6 +37,7 @@ Pack **nero-core** (domínio `mcp`): MCP de code-graph estrutural — gera, gere
 | Who-calls / imports / path / GraphDocument / cg_* | `nero-code-graph` |
 | Servidor/consumidor MCP knowledge / ops | `$nero` + guideline mcp |
 | Knowledge workflow | `$nero` |
+| Revisar, enxugar ou acelerar a suíte de testes; conferir se ela cobre as specs | `revisar-testes` (`.agents/skills/revisar-testes/`) |
 
 ## Agent skills
 
