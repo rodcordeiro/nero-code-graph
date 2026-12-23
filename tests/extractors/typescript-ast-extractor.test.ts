@@ -36,7 +36,7 @@ describe("TypescriptAstExtractor (code-only)", () => {
       from: "method:src/api/OrdersController.ts#create",
       kind: "calls",
       provenance: "EXTRACTED",
-      evidence: { file: "src/api/OrdersController.ts", line: expect.any(Number) },
+      evidence: { file: "src/api/OrdersController.ts", line: 7 },
     })] });
   });
 

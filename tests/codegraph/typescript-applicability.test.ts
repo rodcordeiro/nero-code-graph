@@ -110,7 +110,7 @@ describe("TypeScript unresolved calls by reason in status().quality", () => {
       "Repo.ts": "export class Repo { save(a: number, b: number) {} load() {} }\n",
       "Caller.ts": `import { Repo } from "./Repo.js";
 export class Caller {
-  go(repo: any, typed: Repo, callback: () => void, literal: { ping(): void }) {
+  go(repo: any, typed: Repo, callback: () => void, literal: { ping(): void }, opaque: unknown) {
     repo.save(1);
     repo.load();
     console.log([1].map(String));
@@ -122,6 +122,7 @@ export class Caller {
     inherited();
     callback();
     literal.ping();
+    opaque.touch();
   }
   make(): any { return null; }
 }
@@ -135,8 +136,8 @@ export class Caller {
       discardedIncompatible: 1,
       // `console.log`, `[1].map`, `parseInt`.
       externalType: 3,
-      // `touch()` on `any`, on an undeclared name and on an `any` result.
-      untypedReceiver: 3,
+      // `touch()` on `any`, on an undeclared name, on an `any` result and on `unknown`.
+      untypedReceiver: 4,
       // `typed.missing`, `inherited`, and callables that are not nodes: `callback`, `literal.ping`.
       noLocalCandidate: 4,
     });

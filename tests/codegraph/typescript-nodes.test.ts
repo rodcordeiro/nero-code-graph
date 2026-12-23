@@ -72,6 +72,28 @@ export class Service {
     ]);
   });
 
+  it("publishes an overloaded method once, on its implementation, or on the first signature when abstract", async () => {
+    const cg = await graph({
+      "Service.ts": `export abstract class Service {
+  send(): void;
+  send(x: number): void;
+  send(x?: number): void {}
+  abstract run(): void;
+  abstract run(x: number): void;
+}
+`,
+      "Caller.ts": `import { Service } from "./Service.js";
+export function go(service: Service) { service.send(1); }
+`,
+    });
+    expect(await contents(cg, "class:Service.ts#Service")).toEqual([
+      "4 method method:Service.ts#send", "5 method method:Service.ts#run",
+    ]);
+    expect((await cg.getNode("method:Service.ts#send")).payload)
+      .toEqual({ node: expect.objectContaining({ location: { file: "Service.ts", line: 4 } }) });
+    expect(await callsFrom(cg, "method:Caller.ts#go")).toEqual(["2 method:Service.ts#send EXTRACTED"]);
+  });
+
   it("collapses #x with x and static with instance homonyms, which are never confirmed", async () => {
     const cg = await graph({
       "Service.ts": `export class Service {
@@ -188,7 +210,7 @@ export const arrow = () => {}, wrapped = (function () { arrow(); }) satisfies ()
 export let later = async () => { const nested = () => arrow(); function inner() { arrow(); } nested(); inner(); };
 export const value = 1, made = [1].map(() => 2);
 export default function main() { over(1); }
-if (value) { function blocked() {} }
+if (value) { function blocked() {} } var old = () => {};
 arrow();
 `,
       "index.ts": "export { default as start, over as renamed } from './lib.js';\n",

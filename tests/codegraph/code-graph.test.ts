@@ -27,8 +27,7 @@ describe("CodeGraph seam", () => {
     });
     const status = await cg.status();
     expect(status.exists).toBe(true);
-    expect(status.nodeCount).toBeGreaterThan(0);
-    expect(status.sourceFingerprint).toBeTruthy();
+    expect(status.nodeCount).toBe(8);
 
     const placeOrder = "method:src/orders/OrderService.ts#PlaceOrder";
     const neighbors = await cg.getNeighbors({
@@ -36,23 +35,18 @@ describe("CodeGraph seam", () => {
       direction: "incoming",
       relationFilter: ["calls"],
     });
-    expect("hops" in neighbors.payload).toBe(true);
-    if (!("hops" in neighbors.payload)) return;
-    expect(neighbors.envelope.stale).toBe(false);
-    expect(neighbors.envelope.backend).toBe("project_artifact");
-    const hop = neighbors.payload.hops.find((h) => h.kind === "calls");
-    expect(hop?.provenance).toBe("EXTRACTED");
-    expect(hop?.from).toBe("method:src/api/OrdersController.ts#create");
-    expect(hop?.evidence?.file).toBe("src/api/OrdersController.ts");
-    expect(hop?.evidence?.line).toBe(10);
+    expect(neighbors.envelope).toMatchObject({ stale: false, backend: "project_artifact" });
+    const call = {
+      from: "method:src/api/OrdersController.ts#create", to: placeOrder, kind: "calls", provenance: "EXTRACTED",
+      evidence: { file: "src/api/OrdersController.ts", line: 10 },
+    };
+    expect(neighbors.payload).toEqual({ hops: [call] });
 
     // query_graph matches by name and must surface the incoming call too.
     const query = await cg.queryGraph("who calls PlaceOrder");
     if (!("hops" in query.payload)) throw new Error("expected hops");
     expect(query.payload.matchedNodeIds).toContain(placeOrder);
-    expect(query.payload.hops).toContainEqual(
-      expect.objectContaining({ from: hop?.from, to: placeOrder, kind: "calls" }),
-    );
+    expect(query.payload.hops).toContainEqual(call);
   });
 
   it("get_node round-trips a known class", async () => {
@@ -63,9 +57,8 @@ describe("CodeGraph seam", () => {
     });
     const id = "class:src/orders/OrderService.ts#OrderService";
     const res = await cg.getNode(id);
-    expect("node" in res.payload).toBe(true);
-    if (!("node" in res.payload)) return;
-    expect(res.payload.node.id).toBe(id);
-    expect(res.payload.node.location.line).toBe(5);
+    expect(res.payload).toEqual({ node: expect.objectContaining({
+      id, kind: "class", name: "OrderService", location: { file: "src/orders/OrderService.ts", line: 5 },
+    }) });
   });
 });

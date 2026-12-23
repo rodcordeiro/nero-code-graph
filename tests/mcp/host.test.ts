@@ -174,11 +174,11 @@ describe("MCP host cg_* tools", () => {
     expect(statusBody.extractorId).toBe("dotnet-ast");
     expect(statusBody.extractorVersion).toBe(new DotnetAstExtractor({ boundRoot: dotnetPilotRoot }).version);
     expect(statusBody.quality).toMatchObject({
-      unresolvedBases: expect.any(Number),
-      callEdges: expect.any(Number),
-      ambiguousCalls: expect.any(Number),
-      ambiguousCallPercent: expect.any(Number),
-      interfaceMethodsWithoutImplementation: { count: expect.any(Number), sampleIds: expect.any(Array) },
+      unresolvedBases: 0,
+      callEdges: 2,
+      ambiguousCalls: 0,
+      ambiguousCallPercent: 0,
+      interfaceMethodsWithoutImplementation: { count: 0, sampleIds: [] },
     });
   });
 });

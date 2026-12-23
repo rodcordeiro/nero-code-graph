@@ -66,12 +66,15 @@ export class Caller {
 export class Caller {
   viaAny(x: any) { x.send(); }
   viaUnknown(x: unknown) { x.send(); }
+  bare() { send(); }
   send() {}
 }
 `,
     });
     expect(await callsFrom(cg, "method:Caller.ts#viaAny")).toEqual(["3 method:Service.ts#send AMBIGUOUS"]);
     expect(await callsFrom(cg, "method:Caller.ts#viaUnknown")).toEqual(["4 method:Service.ts#send AMBIGUOUS"]);
+    // An undeclared `send()` has no receiver: it cannot reach a member.
+    expect(await callsFrom(cg, "method:Caller.ts#bare")).toEqual([]);
   });
 
   it("emits nothing for a target the checker resolves to a declaration that is not a local node", async () => {
