@@ -2,10 +2,10 @@ import ts from "typescript";
 import type { GraphEdge } from "../../contracts/types.js";
 import { decoratorName, nameOf } from "./decorators.js";
 import { lineOf, type GraphDraft, type SourceUnit } from "./graph-draft.js";
-import { isConcrete, ownInstanceMembers } from "./hierarchy.js";
+import { isConcrete, ownInstanceMembers, typeDeclarations } from "./hierarchy.js";
 import { callerWithin, declaredType, symbolAt } from "./resolve.js";
 
-/** Class declaration of a command, query or event → the members that handle it. */
+/** Declaration of a command, query or event → the members that handle it. */
 export type CommandHandlers = ReadonlyMap<ts.Declaration, ReadonlySet<ts.Declaration>>;
 
 const HANDLER_METHODS = ["execute", "handle"].map(ts.escapeLeadingUnderscores);
@@ -27,7 +27,7 @@ export function indexCommandHandlers(draft: GraphDraft, checker: ts.TypeChecker)
     const bases = (declaration.heritageClauses ?? []).flatMap((clause) => [...clause.types]);
     const commands = [
       ...bases.map(({ typeArguments }) => typeArguments && commandOf(checker.getTypeAtLocation(typeArguments[0]), draft)),
-      ...registeredBy(declaration, checker).map((argument) => localClass(symbolAt(nameOf(argument), checker), draft)),
+      ...registeredBy(declaration, checker).map((argument) => localType(symbolAt(nameOf(argument), checker), draft)),
     ];
     for (const command of commands) {
       if (!command || command === declaration) continue;
@@ -84,15 +84,17 @@ export function collectCommandDispatches(
   for (const { edge } of links.values()) draft.edges.push(edge);
 }
 
-/** Local class whose instances `type` stands for: by declaration, never by shape, and not the class value itself. */
+/** Local class or interface whose instances `type` stands for: by declaration, never by shape, and not the class value itself. */
 function commandOf(type: ts.Type, draft: GraphDraft): ts.Declaration | undefined {
   const target = declaredType(type.getNonNullableType());
-  return target.isClass() ? localClass(target.symbol, draft) : undefined;
+  return target.isClassOrInterface() ? localType(target.symbol, draft) : undefined;
 }
 
-function localClass(symbol: ts.Symbol | undefined, draft: GraphDraft): ts.Declaration | undefined {
-  const declaration = symbol?.valueDeclaration;
-  return declaration && ts.isClassDeclaration(declaration) && draft.classIdOf(declaration) ? declaration : undefined;
+/** The declaration that stands for a type of the checkout: its class, else the first of its merged interfaces. */
+function localType(symbol: ts.Symbol | undefined, draft: GraphDraft): ts.Declaration | undefined {
+  const declarations = typeDeclarations(symbol);
+  if (!declarations.every((declaration) => draft.classIdOf(declaration))) return undefined;
+  return declarations.find(ts.isClassLike) ?? declarations[0];
 }
 
 /** Arguments of the class decorators whose name, as exported by their module, ends in `Handler`. */

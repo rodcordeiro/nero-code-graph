@@ -197,6 +197,35 @@ export function remove(bus: any) { bus.publish(new Removed()); }
     expect(await edgesFrom(cg, "Service.ts#remove")).toEqual(["Service.ts:3 Mail.ts#handle INFERRED"]);
   });
 
+  it("takes an interface, or an alias of one local type, as the command, never by its shape", async () => {
+    const cg = await graph({
+      "commands.ts": `export interface Create { id: number }
+export interface Update { id: number }
+export class Cancel {}
+export type Stop = Cancel;
+export type Shape = { id: number };
+`,
+      "Create.ts": `import type { Create } from "./commands.js";
+export class CreateHandler implements IHandler<Create> { handle(command: Create) {} }
+`,
+      "Stop.ts": `import type { Stop } from "./commands.js";
+export class StopHandler implements IHandler<Stop> { handle(command: Stop) {} }
+`,
+      "Shape.ts": `import type { Shape } from "./commands.js";
+export class ShapeHandler implements IHandler<Shape> { handle(command: Shape) {} }
+`,
+      "Service.ts": `import { Cancel, type Create, type Shape, type Update } from "./commands.js";
+type Renamed = Create;
+export function create(bus: any, command: Renamed) { bus.send(command); }
+export function stop(bus: any) { bus.send(new Cancel()); }
+export function none(bus: any, update: Update, shape: Shape) { bus.send(update); bus.send(shape); bus.send({ id: 1 }); }
+`,
+    });
+    expect(await edgesFrom(cg, "Service.ts#create")).toEqual(["Service.ts:3 Create.ts#handle INFERRED"]);
+    expect(await edgesFrom(cg, "Service.ts#stop")).toEqual(["Service.ts:4 Stop.ts#handle INFERRED"]);
+    expect(await edgesFrom(cg, "Service.ts#none")).toEqual([]);
+  });
+
   it("links a caller and a handler once, preferring the call that takes the command first", async () => {
     const cg = await graph({
       ...commands,
@@ -244,6 +273,19 @@ export class Next { execute(command: Cancel) {} }
     });
     expect(await edgesFrom(cg, "Handler.ts#execute")).toEqual(["Handler.ts:5 Next.ts#execute INFERRED"]);
   });
+});
+
+it("links an implementation once through a deep lattice of interfaces, without walking every path", async () => {
+  // The checker itself is slow on a much deeper lattice; at this depth, walking every path takes over 10 s.
+  const depth = 21;
+  const levels = Array.from({ length: depth }, (_, level) => level === depth - 1
+    ? `interface L${level} extends Top {}\ninterface R${level} extends Top {}`
+    : `interface L${level} extends L${level + 1}, R${level + 1} {}\ninterface R${level} extends L${level + 1}, R${level + 1} {}`);
+  const cg = await graph({
+    "Top.ts": "export interface Top { save(): void }\n",
+    "Impl.ts": `import type { Top } from "./Top.js";\n${levels.join("\n")}\nexport class Impl implements L0, R0 { save() {} }\n`,
+  });
+  expect(await edgesFrom(cg, "Top.ts#save")).toEqual([`Impl.ts:${2 * depth + 2} Impl.ts#save INFERRED`]);
 });
 
 it("lets shortestPath go from the controller to the concrete repository through service and port", async () => {

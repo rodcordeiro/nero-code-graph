@@ -295,6 +295,26 @@ const scenarios: Scenario[] = [
     },
   },
   {
+    name: "command declared as an interface dispatches to its handler",
+    sources: {
+      csharp: {
+        Create: "namespace Contracts; public interface Create {}",
+        Other: "namespace Contracts; public interface Other {}",
+        CreateHandler: "namespace Contracts; public class CreateHandler : External.IHandler<Create> { public void Handle(Create c) {} }",
+        Caller: "namespace Contracts; public class Caller { private readonly External.Bus bus; public void One(Create c) { bus.Send(c); } public void Two(Other c) { bus.Send(c); } }",
+      },
+      typescript: {
+        Create: "export interface Create {}",
+        Other: "export interface Other {}",
+        CreateHandler: "import { IHandler } from 'external'; import { Create } from './Create.js'; export class CreateHandler implements IHandler<Create> { handle(c: Create) {} }",
+        Caller: "import { Bus } from 'external'; import { Create } from './Create.js'; import { Other } from './Other.js'; export class Caller { constructor(private bus: Bus) {} One(c: Create) { this.bus.Send(c); } Two(c: Other) { this.bus.Send(c); } }",
+      },
+    },
+    relations: ["dispatches"],
+    typescriptNames: { Handle: "handle" },
+    expected: { "Caller#One": ["CreateHandler#Handle INFERRED"], "Caller#Two": [] },
+  },
+  {
     name: "method group passed as a callback dispatches to the method",
     sources: {
       csharp: {
