@@ -45,18 +45,17 @@ describe("KnowledgeMirrorStore (Q13)", () => {
       backend: "knowledge_mirror",
       currentGitCommit: "abc",
     });
-    await cg.rebuild({ repoKey: "demo", rootLabel: "fixtures/minimal" });
+    const doc = await cg.rebuild({ repoKey: "demo", rootLabel: "fixtures/minimal" });
 
     const manifest = await mirror.readManifest();
-    expect(manifest?.kind).toBe("code-graph-manifest");
-    expect(manifest?.sourceFingerprint).toBeTruthy();
+    expect(manifest).toMatchObject({ kind: "code-graph-manifest", sourceFingerprint: doc.sourceFingerprint });
     expect(manifest?.primaryLocation.relativePath).toContain(".nero-code-graph");
     expect(JSON.stringify(manifest)).not.toMatch(/"nodes"\s*:/);
     expect(JSON.stringify(manifest)).not.toMatch(/"edges"\s*:/);
     expect(JSON.stringify(manifest)).not.toMatch(/"links"\s*:/);
 
     const blob = JSON.parse(readFileSync(mirror.blobPath, "utf8"));
-    expect(blob.nodes.length).toBeGreaterThan(0);
+    expect(blob).toEqual(doc);
     expect(mirror.blobPath.toLowerCase().includes("knowledge-repo")).toBe(false);
 
     const neighbors = await cg.getNeighbors({

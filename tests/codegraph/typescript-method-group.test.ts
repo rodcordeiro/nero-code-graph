@@ -36,7 +36,7 @@ export class Caller {
   #hidden() {}
   arrow = () => {};
 }
-export function boot() { [1].forEach(format); }
+export function boot() { [1].forEach(format); [2].forEach(format); }
 `,
     });
     expect(await edgesFrom(cg, "method:Caller.ts#register")).toEqual([

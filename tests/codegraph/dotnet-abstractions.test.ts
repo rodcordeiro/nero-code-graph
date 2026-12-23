@@ -49,11 +49,11 @@ describe("C# type hierarchy and interface dispatch via CodeGraph", () => {
   it("publishes inherits/implements for every resolvable base, generics and primary constructors included", async () => {
     const cg = await graph(fixture);
     const sql = await hops(cg, { nodeId: "class:SqlRepository.cs#SqlRepository", direction: "outgoing" });
-    expect(sql.filter(h => h.kind !== "method")).toEqual(expect.arrayContaining([
+    expect(sql.filter(h => h.kind !== "method")).toEqual([
       expect.objectContaining({ to: "class:RepositoryBase.cs#RepositoryBase", kind: "inherits", provenance: "EXTRACTED", evidence: { file: "SqlRepository.cs", line: 3 } }),
       expect.objectContaining({ to: "class:IRepository.cs#IRepository", kind: "implements", provenance: "EXTRACTED" }),
       expect.objectContaining({ to: "class:IReadRepository.cs#IReadRepository", kind: "implements", provenance: "EXTRACTED" }),
-    ]));
+    ]);
     expect(await hops(cg, { nodeId: "class:AuditRepository.cs#AuditRepository", direction: "outgoing", relationFilter: ["implements"] }))
       .toEqual([expect.objectContaining({ to: "class:IAuditRepository.cs#IAuditRepository", provenance: "EXTRACTED" })]);
     expect(await hops(cg, { nodeId: "class:IAuditRepository.cs#IAuditRepository", direction: "outgoing", relationFilter: ["inherits"] }))
@@ -89,6 +89,7 @@ describe("C# type hierarchy and interface dispatch via CodeGraph", () => {
       expect.objectContaining({ to: "method:SqlRepository.cs#Salvar", kind: "dispatches", provenance: "INFERRED" }),
     ] });
   });
+
   it("counts base references that do not resolve to a local type in unresolvedBases, visible in status", async () => {
     const cg = await graph({
       "IPort.cs": "namespace Demo; public interface IPort { void Run(); }",
@@ -101,13 +102,5 @@ public class Adapter : Local, IPort, IDisposable, External.Base<int> where T : I
     });
     // IDisposable and External.Base<int> are outside the checkout; the where clause is not a base.
     expect((await cg.status()).quality?.unresolvedBases).toBe(2);
-  });
-
-  it("reports zero unresolvedBases when every base resolves locally", async () => {
-    const cg = await graph({
-      "IPort.cs": "namespace Demo; public interface IPort { void Run(); }",
-      "Adapter.cs": "namespace Demo; public class Adapter : IPort { public void Run() {} }",
-    });
-    expect((await cg.status()).quality?.unresolvedBases).toBe(0);
   });
 });

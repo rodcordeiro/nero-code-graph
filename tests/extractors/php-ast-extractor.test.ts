@@ -22,13 +22,10 @@ describe("PhpAstExtractor (code-only)", () => {
       direction: "incoming",
       relationFilter: ["calls"],
     });
-    expect("hops" in res.payload).toBe(true);
-    if (!("hops" in res.payload)) return;
-    const hop = res.payload.hops.find((h) => h.kind === "calls");
-    expect(hop?.provenance).toBe("EXTRACTED");
-    expect(hop?.from).toBe("method:src/Api/OrdersController.php#create");
-    expect(hop?.evidence?.file).toBe("src/Api/OrdersController.php");
-    expect(hop?.evidence?.line).toBeGreaterThan(0);
+    expect(res.payload).toEqual({ hops: [{
+      from: "method:src/Api/OrdersController.php#create", to: placeOrder, kind: "calls", provenance: "EXTRACTED",
+      evidence: { file: "src/Api/OrdersController.php", line: 16 },
+    }] });
   });
 
   it("does not persist string literal values as node fields", async () => {

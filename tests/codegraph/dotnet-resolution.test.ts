@@ -85,12 +85,12 @@ class Child : global::Demo.Parent {
 }`,
     });
     const result = await cg.getNeighbors({ nodeId: "method:Child.cs#Start", direction: "outgoing", relationFilter: ["calls"] });
-    expect(result.payload).toEqual({ hops: expect.arrayContaining([
+    expect(result.payload).toEqual({ hops: [
       expect.objectContaining({ to: "method:Parent.cs#Build", provenance: "AMBIGUOUS", evidence: { file: "Child.cs", line: 4 } }),
       expect.objectContaining({ to: "method:Service.cs#Send", provenance: "AMBIGUOUS", evidence: { file: "Child.cs", line: 5 } }),
       expect.objectContaining({ to: "method:Parent.cs#Make", provenance: "EXTRACTED", evidence: { file: "Child.cs", line: 6 } }),
       expect.objectContaining({ to: "method:Service.cs#Send", provenance: "EXTRACTED", evidence: { file: "Child.cs", line: 7 } }),
-    ]) });
+    ] });
   });
 
   it("stops at interfaces, unresolved bases and cycles", async () => {
@@ -168,7 +168,9 @@ public class Handler {
     ]);
     const out = await cg.getNeighbors({ nodeId: "method:Handler.cs#Out", direction: "outgoing", relationFilter: ["calls"] });
     if (!("hops" in out.payload)) throw new Error("missing hops");
-    expect(out.payload.hops.every(h => h.provenance === "AMBIGUOUS")).toBe(true);
+    expect(out.payload.hops.filter(h => h.to !== "method:Handler.cs#TryGet").map(h => [h.to, h.provenance]).sort()).toEqual([
+      ["method:Other.cs#Send", "AMBIGUOUS"], ["method:Service.cs#Send", "AMBIGUOUS"],
+    ]);
   });
   it("does not assign a following class body to a bodyless positional record", async () => {
     const cg = await graph({
@@ -179,7 +181,7 @@ public class Handler {
     expect(service.payload).toEqual({ hops: [expect.objectContaining({ to: "method:Types.cs#ToString" })] });
     const calls = await cg.getNeighbors({ nodeId: "method:Handler.cs#Run", direction: "outgoing", relationFilter: ["calls"] });
     if (!("hops" in calls.payload)) throw new Error("missing hops");
-    expect(calls.payload.hops.filter(h => h.provenance === "EXTRACTED")).toHaveLength(1);
+    expect(calls.payload.hops.filter(h => h.provenance === "EXTRACTED").map(h => h.to)).toEqual(["method:Types.cs#ToString"]);
   });
 
   it("does not confirm a collapsed caller ID or a local function shadowing a member", async () => {
@@ -189,9 +191,10 @@ public class Handler {
       "Handler.cs": "namespace Demo; public class Handler { public void Run() { void M() {} M(); this.M(); } private void M() {} }",
     });
     const collision = await cg.getNeighbors({ nodeId: "method:Callers.cs#Run", direction: "outgoing", relationFilter: ["calls"] });
-    if (!("hops" in collision.payload)) throw new Error("missing hops");
-    expect(collision.payload.hops.length).toBeGreaterThan(0);
-    expect(collision.payload.hops.every(h => h.provenance === "AMBIGUOUS")).toBe(true);
+    // Two callers on the same line under one id: the identical edges collapse into one.
+    expect(collision.payload).toEqual({ hops: [
+      expect.objectContaining({ to: "method:Service.cs#Send", provenance: "AMBIGUOUS", evidence: { file: "Callers.cs", line: 1 } }),
+    ] });
     const local = await cg.getNeighbors({ nodeId: "method:Handler.cs#Run", direction: "outgoing", relationFilter: ["calls"] });
     if (!("hops" in local.payload)) throw new Error("missing hops");
     expect(local.payload.hops.filter(h => h.to === "method:Handler.cs#M" && h.provenance === "EXTRACTED")).toHaveLength(1);
@@ -211,9 +214,8 @@ public class Handler {
     });
     const calls = await cg.getNeighbors({ nodeId: "method:Handler.cs#Run", direction: "outgoing", relationFilter: ["calls"] });
     if (!("hops" in calls.payload)) throw new Error("missing hops");
-    expect(calls.payload.hops.some(h => h.to === "method:Handler.cs#M" && h.provenance === "EXTRACTED")).toBe(false);
-    expect(calls.payload.hops).toContainEqual(expect.objectContaining({
-      to: "method:Other.cs#M", provenance: "EXTRACTED", evidence: { file: "Handler.cs", line: 5 } }));
+    expect(calls.payload.hops.filter(h => h.provenance === "EXTRACTED")).toEqual([expect.objectContaining({
+      to: "method:Other.cs#M", evidence: { file: "Handler.cs", line: 5 } })]);
   });
   it("resolves calls made directly on an explicitly created object as a typed receiver", async () => {
     const cg = await graph({
@@ -335,7 +337,7 @@ public class Handler {
       expect((await cg.getNode(`method:Handler.cs#${name}`)).payload).toEqual({ error: "node_not_found" });
     }
     const path = await cg.shortestPath("method:Handler.cs#M", "method:Service.cs#Send");
-    expect("hops" in path.payload && path.payload.hops.length).toBe(1);
+    expect(path.payload).toEqual({ hops: [expect.objectContaining({ kind: "calls", provenance: "EXTRACTED" })] });
   });
   it("resolves DI to its interface and awaited local return types without false callers", async () => {
     const cg = await graph({
@@ -355,15 +357,11 @@ public class Handler {
 }`,
     });
     const calls = await cg.getNeighbors({ nodeId: "method:Handler.cs#Handle", direction: "outgoing", relationFilter: ["calls"] });
-    expect(calls.payload).toEqual({ hops: expect.arrayContaining([
+    // Exact: neither the homonyms of B nor those of OtherResult appear.
+    expect(calls.payload).toEqual({ hops: [
       expect.objectContaining({ to: "method:IA.cs#ExecutarAsync", provenance: "EXTRACTED", evidence: { file: "Handler.cs", line: 5 } }),
       expect.objectContaining({ to: "method:Handler.cs#ExecutarAsync", provenance: "EXTRACTED", evidence: { file: "Handler.cs", line: 6 } }),
       expect.objectContaining({ to: "method:Result.cs#MensagemReporte", provenance: "EXTRACTED", evidence: { file: "Handler.cs", line: 7 } }),
-    ]) });
-    if (!("hops" in calls.payload)) throw new Error("missing hops");
-    expect(calls.payload.hops.some(h => h.to === "method:B.cs#ExecutarAsync")).toBe(false);
-    expect(calls.payload.hops.some(h => h.to === "method:OtherResult.cs#MensagemReporte")).toBe(false);
-    const path = await cg.shortestPath("method:Handler.cs#Handle", "method:Result.cs#MensagemReporte");
-    expect("hops" in path.payload && path.payload.hops.length).toBe(1);
+    ] });
   });
 });

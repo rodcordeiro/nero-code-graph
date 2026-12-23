@@ -59,10 +59,13 @@ export function go(repo: Repo<string>) {
   repo.find();
 }
 export function bounded<T extends Repo<string>>(repo: T) { repo.find(); }
+export function beside(repo: Repo<string> & Pick<Date, "getTime">) { repo.find(); }
 `,
     });
     expect(await edgesFrom(cg, "Caller.ts#go")).toEqual(["3 Repo.ts#save EXTRACTED", "4 Repo.ts#find EXTRACTED"]);
     expect(await edgesFrom(cg, "Caller.ts#bounded")).toEqual(["6 Repo.ts#find EXTRACTED"]);
+    // The mapped half of the intersection does not provide `find`.
+    expect(await edgesFrom(cg, "Caller.ts#beside")).toEqual(["7 Repo.ts#find EXTRACTED"]);
   });
 });
 
@@ -116,7 +119,8 @@ export function register(on: any) { on(plain); on(kept); }
   own = (x?: T) => {};
   outside = () => {};
   kept = () => {};
-  constructor(other?: () => void) { if (other) this.own = other; }
+  constructor(other?: () => void) { if (other) this.own = other; this.bound = this.bound.bind(this); }
+  bound() {}
 }
 `,
       "Caller.ts": `import { A } from "./A.js";
@@ -124,6 +128,7 @@ export function go(a: A<string>) {
   a.own();
   a.outside();
   a.kept();
+  a.bound();
 }
 `,
       "Z.ts": `import { A } from "./A.js";
@@ -134,6 +139,8 @@ export function patch(a: A<number>) { a["outside"] = () => {}; const { kept } = 
       "3 A.ts#own AMBIGUOUS",
       "4 A.ts#outside AMBIGUOUS",
       "5 A.ts#kept EXTRACTED",
+      // Rebinding a declared method in the constructor is an idiom, not a replacement.
+      "6 A.ts#bound EXTRACTED",
     ]);
   });
 });

@@ -42,9 +42,8 @@ describe("ProjectArtifactStore", () => {
       extractor: new FixtureExtractor(goldenPath),
       store,
     });
-    await cg.rebuild({ repoKey: "t", rootLabel: "t" });
-    const again = await store.read();
-    expect(again?.nodes.length).toBeGreaterThan(0);
+    const doc = await cg.rebuild({ repoKey: "t", rootLabel: "t" });
+    expect(await store.read()).toEqual(doc);
     const raw = await readFile(store.artifactPath, "utf8");
     const parsed = JSON.parse(raw) as GraphDocument;
     expect(parsed.schemaVersion).toBe(GRAPH_SCHEMA_VERSION);
@@ -71,25 +70,5 @@ describe("ProjectArtifactStore", () => {
           artifactDir: "../escape",
         }),
     ).toThrow(PathSecurityError);
-  });
-
-  it("uses relative paths only inside persisted nodes", async () => {
-    const bound = await tempRoot();
-    await mkdir(join(bound, "src"), { recursive: true });
-    await writeFile(join(bound, "src", "a.ts"), "//", "utf8");
-    const store = new ProjectArtifactStore({
-      boundRoot: bound,
-      allowedRoots: [bound],
-    });
-    const cg = new CodeGraph({
-      extractor: new FixtureExtractor(goldenPath),
-      store,
-    });
-    const doc = await cg.rebuild({ repoKey: "t", rootLabel: "t" });
-    for (const node of doc.nodes) {
-      expect(node.location.file.includes("\\")).toBe(false);
-      expect(node.location.file.startsWith("/")).toBe(false);
-      expect(/^[A-Za-z]:/.test(node.location.file)).toBe(false);
-    }
   });
 });

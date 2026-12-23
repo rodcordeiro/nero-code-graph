@@ -40,6 +40,7 @@ export class Impl
 export interface Wide extends Gate<string>, ports.Audit {}
 export interface FromClass extends Base<string> {}
 export class LikeBase implements Base<string> {}
+export class Twice implements Gate<string>, Gate<number> { get(): any {} }
 `,
     });
     expect(await basesOf(cg, "class:Impl.ts#Impl")).toEqual([
@@ -53,6 +54,8 @@ export class LikeBase implements Base<string> {}
     ]);
     expect(await basesOf(cg, "class:Impl.ts#FromClass")).toEqual(["Impl.ts:10 inherits class:lib/Base.ts#Base EXTRACTED"]);
     expect(await basesOf(cg, "class:Impl.ts#LikeBase")).toEqual(["Impl.ts:11 implements class:lib/Base.ts#Base EXTRACTED"]);
+    // The same base with other type arguments is one relation.
+    expect(await basesOf(cg, "class:Impl.ts#Twice")).toEqual(["Impl.ts:12 implements class:lib/ports.ts#Port EXTRACTED"]);
     expect(await unresolvedBases(cg)).toBe(0);
   });
 
@@ -118,6 +121,14 @@ export function two() { class Local {} return Local; }
 });
 
 describe("TypeScript super calls", () => {
+  it("terminates without an edge when classes extend each other", async () => {
+    const cg = await graph({
+      "Cycle.ts": "class A extends B { run() { super.stop(); } }\nclass B extends A { stop() {} }\n",
+    });
+    expect(await basesOf(cg, "class:Cycle.ts#A")).toEqual(["Cycle.ts:1 inherits class:Cycle.ts#B EXTRACTED"]);
+    expect(await callsFrom(cg, "method:Cycle.ts#run")).toEqual([]);
+  });
+
   it("confirms the member the local hierarchy provides, from anonymous classes too", async () => {
     const cg = await graph({
       "Root.ts": "export class Root { run() {} static make() {} }\n",

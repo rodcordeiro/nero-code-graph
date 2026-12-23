@@ -25,13 +25,10 @@ describe("DotnetAstExtractor (code-only)", () => {
       direction: "incoming",
       relationFilter: ["calls"],
     });
-    expect("hops" in res.payload).toBe(true);
-    if (!("hops" in res.payload)) return;
-    const hop = res.payload.hops.find((h) => h.kind === "calls");
-    expect(hop?.provenance).toBe("EXTRACTED");
-    expect(hop?.from).toBe("method:src/Api/OrdersController.cs#create");
-    expect(hop?.evidence?.file).toBe("src/Api/OrdersController.cs");
-    expect(hop?.evidence?.line).toBeGreaterThan(0);
+    expect(res.payload).toEqual({ hops: [{
+      from: "method:src/Api/OrdersController.cs#create", to: placeOrder, kind: "calls", provenance: "EXTRACTED",
+      evidence: { file: "src/Api/OrdersController.cs", line: 16 },
+    }] });
   });
 
   it("extracts methods without access modifiers (implicit private)", async () => {
@@ -43,9 +40,9 @@ describe("DotnetAstExtractor (code-only)", () => {
     const helper = doc.nodes.find(
       (n) => n.id === "method:src/Orders/OrderService.cs#InternalHelper",
     );
-    expect(helper).toBeDefined();
-    expect(helper?.kind).toBe("method");
-    expect(helper?.name).toBe("InternalHelper");
+    expect(helper).toMatchObject({
+      kind: "method", name: "InternalHelper", location: { file: "src/Orders/OrderService.cs", line: 14 },
+    });
   });
 
   it("does not persist string literal values as node fields", async () => {

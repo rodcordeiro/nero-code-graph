@@ -145,6 +145,12 @@ import { Cancel } from "./commands.js";
 @Handles(Cancel)
 export class CancelHandler { async execute(command: Cancel) {} }
 `,
+    // A decorator that registers no handler: its argument is not a command of the class.
+    "Other.ts": `import { UseFilters } from "@nestjs/common";
+import { Orphan } from "./commands.js";
+@UseFilters(Orphan)
+export class Other { execute() {} }
+`,
   };
 
   it("finds the handler by generic base or decorator, and by the declared command, not by its shape", async () => {
@@ -188,6 +194,7 @@ export class Audit implements IEventHandler<Created> { handle(event: Created) {}
       "Service.ts": `import { Created, Removed } from "./events.js";
 export function create(bus: any) { bus.publish(new Created()); }
 export function remove(bus: any) { bus.publish(new Removed()); }
+export function both(bus: any) { bus.publish(new Created()); bus.publish(new Removed()); }
 `,
     });
     expect(await edgesFrom(cg, "Service.ts#create")).toEqual([
@@ -195,6 +202,11 @@ export function remove(bus: any) { bus.publish(new Removed()); }
       "Service.ts:2 Mail.ts#handle AMBIGUOUS",
     ]);
     expect(await edgesFrom(cg, "Service.ts#remove")).toEqual(["Service.ts:3 Mail.ts#handle INFERRED"]);
+    // The pair with Mail is certain for Removed only: the uncertain delivery wins.
+    expect(await edgesFrom(cg, "Service.ts#both")).toEqual([
+      "Service.ts:4 Audit.ts#handle AMBIGUOUS",
+      "Service.ts:4 Mail.ts#handle AMBIGUOUS",
+    ]);
   });
 
   it("takes an interface, or an alias of one local type, as the command, never by its shape", async () => {
