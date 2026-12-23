@@ -27,8 +27,8 @@ Override de linguagem: `NCG_EXTRACTOR=fixture|typescript|php|dotnet`. Sem overri
 ## Escopo
 
 - Nós: file / class / method; no .NET também `property`, `table` e `column` (`schemaVersion` 2, [ADR-0006](docs/ADRs/0006-schema-v2-nos-de-dados.md))  
-- Arestas: imports e calls **import-reachable**; no .NET também `inherits`, `implements` e `dispatches` (interface → implementação, request → handler e method group; nunca `EXTRACTED`, [ADR-0002](docs/ADRs/0002-ligacoes-candidatas-entre-abstracoes.md))  
-- `cg_graph_status` traz um bloco `quality`: taxa de `AMBIGUOUS`, bases, chamadas e usos de tipo não resolvidos por motivo, portas sem implementação, métodos sem chamada por motivo e métodos de produção sem caminho de teste ([garantias](.agents/references/contracts.md))  
+- Arestas: imports e calls **import-reachable**; no .NET e no TypeScript também `inherits`, `implements` e `dispatches` (interface → implementação, request → handler e method group; nunca `EXTRACTED`, [ADR-0002](docs/ADRs/0002-ligacoes-candidatas-entre-abstracoes.md))  
+- `cg_graph_status` traz um bloco `quality` (completo no .NET, parcial no TypeScript): taxa de `AMBIGUOUS`, bases, chamadas e usos de tipo não resolvidos por motivo, portas sem implementação, métodos sem chamada por motivo e métodos de produção sem caminho de teste ([garantias](.agents/references/contracts.md))  
 - No .NET, nós `class`/`method` trazem `attributes` e `testCode`; `cg_query_graph` e `cg_get_neighbors` filtram por atributo e por código de teste  
 - No .NET, `reads`/`writes` (método → propriedade, tabela ou coluna) e `maps_to` (EF Core e alias de SQL) seguem um dado; `cg_shortest_path` com `direction: "both"` reconstrói a linhagem coluna → coluna. Arestas vindas de SQL são sempre `INFERRED`  
 - No .NET, `publishes`/`consumes` (método → nó `channel`, sempre `INFERRED`); filas e tabelas são pontos de fronteira, casados por nome entre os checkouts de um conjunto de grafos ([ADR-0007](docs/ADRs/0007-ponto-de-fronteira-e-conjunto-de-grafos.md))  
@@ -66,6 +66,9 @@ consumidor/produtor e tabela sem leitor), `cg_query_boundary` e `cg_shortest_pat
 na consulta e nunca é gravado; o Manifest do Knowledge Repo pode listar os nomes de fronteira, sem arestas
 ([spec 005](docs/specs/005.mensageria-e-fronteira-entre-repositorios.md)). Todo artefato .NET anterior aparece
 stale até o rebuild; TypeScript e PHP não mudam.
+`typescript-ast` 0.3.0 dá ao TypeScript as garantias do .NET: chamadas resolvidas pelo checker (própria classe,
+barrel, alias do `tsconfig.json` da raiz, interface, `super`), funções de topo e membros de interface como nós,
+hierarquia, `dispatches` e indicadores de qualidade ([spec 006](docs/specs/006.typescript-paridade-dotnet.md)).
 Artefatos de versões anteriores aparecem stale até o `cg_generate_graph`.
 
 `cg_query_graph` retorna páginas de até 25 nós e 25 arestas por padrão

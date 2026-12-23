@@ -1,6 +1,6 @@
 # Specs — ordem de implantação
 
-O prefixo `NNN.` dá a ordem de implantação recomendada: a menor spec pendente é a próxima a atacar (hoje, a 006). Uma spec nova entra com o próximo número livre. Para mudar a prioridade, renomeie os arquivos e atualize os links, que são relativos ao nome do arquivo.
+O prefixo `NNN.` dá a ordem de implantação recomendada: a menor spec pendente é a próxima a atacar (hoje, nenhuma: as seis estão implementadas, com validação manual pendente). Uma spec nova entra com o próximo número livre. Para mudar a prioridade, renomeie os arquivos e atualize os links, que são relativos ao nome do arquivo.
 
 | # | Spec | Status | Depende de | Por que nesta posição |
 | --- | --- | --- | --- | --- |
@@ -9,7 +9,7 @@ O prefixo `NNN.` dá a ordem de implantação recomendada: a menor spec pendente
 | 003 | [dotnet-atributos-e-imports-por-uso](003.dotnet-atributos-e-imports-por-uso.md) | implementado (`dotnet-ast` 0.4.0; validação no GrupoSonda.Cupom pendente) | 002 fatia 1 (indicadores) e fatia 9 (pontos de entrada) | Entregue: `imports` .NET por uso de tipo ([ADR-0005](../ADRs/0005-imports-dotnet-por-uso-de-tipo.md)), atributos e código de teste no nó, com filtros e indicadores. Resta só a validação manual no Cupom. |
 | 004 | [dotnet-dados-propriedades-e-persistencia](004.dotnet-dados-propriedades-e-persistencia.md) | implementado (`dotnet-ast` 0.5.0, `schemaVersion` 2; validação no Cupom e no ConsumerLegado pendente) | [ADR-0006](../ADRs/0006-schema-v2-nos-de-dados.md); 002 fatia 1 (indicadores) | Entregue: nós `property`/`table`/`column`, `reads`/`writes`/`maps_to` (acesso tipado, SQL do Dapper, EF Core, alias de SQL), indicadores e `shortestPath` com `direction: "both"` para a linhagem. Resta só a validação manual. |
 | 005 | [mensageria-e-fronteira-entre-repositorios](005.mensageria-e-fronteira-entre-repositorios.md) | implementado (`dotnet-ast` 0.6.0; validação no trio Cupom/ConsumerLegado/Legado pendente) | 004 (nós de tabela, já em v2); 002 fatia 8; [ADR-0007](../ADRs/0007-ponto-de-fronteira-e-conjunto-de-grafos.md) | Entregue: nó `channel` com `publishes`/`consumes` (aditivo no v2), nome de fronteira em filas e tabelas, conjunto de grafos (`NCG_GRAPH_SET`) com listagem, indicadores, consulta de ponto e `shortestPath` com `crosses_boundary`, nomes de fronteira no Manifest. Resta só a validação manual. |
-| 006 | [typescript-paridade-dotnet](006.typescript-paridade-dotnet.md) | pendente (sobrecarga como nó único entregue em `typescript-ast` 0.2.0) | contrato da 002 (já existe); 002 fatia 1 só para os indicadores | Nenhum checkout TypeScript real a pressiona hoje. Não toca o extrator .NET e pode correr em paralelo. |
+| 006 | [typescript-paridade-dotnet](006.typescript-paridade-dotnet.md) | implementado (`typescript-ast` 0.3.0; validação na Banky API pendente) | contrato e indicadores da 002 | Entregue: resolução pelo checker com o tsconfig real, nós completos, hierarquia, `dispatches`, indicadores e suíte de paridade C#/TypeScript. Resta só a validação manual. |
 
 ## Decisões transversais pendentes
 

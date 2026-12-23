@@ -29,15 +29,33 @@ Toda resposta vem como `QueryResponse<T> = { envelope, payload }`. Obrigatórios
 | `INFERRED` | Relação provável por estrutura, por exemplo `dispatches` interface → implementação, ou lida de texto, como toda relação vinda de SQL (desde a 0.5.0). Desde o `dotnet-ast` 0.4.0, nenhum `imports` .NET é `INFERRED` ([ADR-0005](../../docs/ADRs/0005-imports-dotnet-por-uso-de-tipo.md)). |
 | `AMBIGUOUS` | Candidato plausível: receptor sem tipo, sobrecarga, id colapsado ou hierarquia incompleta. |
 
+As garantias valem igual para `dotnet-ast` e `typescript-ast` ≥ 0.3.0; a suíte `tests/codegraph/language-parity.test.ts` as verifica com fontes equivalentes. A técnica difere: C# e PHP são scans estruturais ([ADR-0001](../../docs/ADRs/0001-extracao-sintatica-sem-roslyn.md)), e o TypeScript usa o checker do compilador.
+
 - Na dúvida, o extrator emite `AMBIGUOUS` ou nenhuma aresta. Quem filtra só `EXTRACTED` recebe estrutura confirmada.
-- `M()` e `this.M()` resolvem para a própria classe. Chamadas em lambdas e funções locais pertencem ao método que as contém, e só membros imediatos da classe viram nós.
-- `base.M(...)` só resolve dentro da hierarquia local verificada ([spec](../../docs/specs/001.dotnet-chamadas-herdadas.md)). Desde a 0.3.0, o filtro de aridade (opcionais e `params`) também vale para os candidatos de `base.M(...)`: um candidato cuja aridade não cabe é descartado, em vez de sair `AMBIGUOUS`. Desvio aceito e mantido por ser mais preciso (spec 002, história 9).
-- Implementação de interface **não** é escolhida supondo o container de DI ([ADR-0002](../../docs/ADRs/0002-ligacoes-candidatas-entre-abstracoes.md)).
+- Chamada à própria classe resolve para ela. Chamadas em lambdas e funções aninhadas pertencem ao método que as contém. Chamadas e callbacks em construtores e inicializadores de campo ficam sem origem: não geram aresta.
+- Receptor tipado por interface aponta para o membro da interface. A implementação **não** é escolhida supondo o container de DI ([ADR-0002](../../docs/ADRs/0002-ligacoes-candidatas-entre-abstracoes.md)).
+- Chamada à base (`base.M()`, `super.m()`) só resolve dentro da hierarquia local ([spec](../../docs/specs/001.dotnet-chamadas-herdadas.md)); base externa fica sem aresta.
+- Alvo resolvido fora do checkout não gera aresta para um homônimo local. Receptor sem tipo só gera candidatos `AMBIGUOUS` que passam no filtro de aplicabilidade.
+- Id colapsado no chamador ou no alvo nunca gera `EXTRACTED`.
 - **Uma aresta `calls` por ponto de chamada:** duas chamadas ao mesmo alvo em linhas distintas são duas arestas (mesmo `from`/`to`, `evidence` diferente). Isso é esperado, não duplicação. Arestas idênticas (mesma evidência) nunca se repetem.
 
-### Hierarquia, dispatch e chamadas indiretas (.NET, `dotnet-ast` ≥ 0.3.0)
+**Exceções por linguagem**
 
-Hierarquia, `new T().M()` e interface → implementação existem desde a 0.2.0. A 0.3.0 completa a [spec 002](../../docs/specs/002.dotnet-abstracoes-e-chamadas-indiretas.md): request → handler, method group, interpoladas, filtro de aplicabilidade e indicadores de qualidade.
+| Ponto | C# | TypeScript |
+| --- | --- | --- |
+| Sobrecarga | declarações colapsam num id: `AMBIGUOUS` | assinaturas + implementação são um nó e um alvo só: chamada `EXTRACTED`, method group `INFERRED` |
+| Chamada à base com hierarquia incerta | candidatos `AMBIGUOUS` filtrados por aridade (desvio aceito, spec 002, história 9) | nunca há candidatos: sem aresta |
+| Encadeamento (`f(x).m()`, `x?.m()`) | receptor sem tipo | resolve pelo tipo |
+| Receptor sem tipo: onde buscar homônimos | arquivos alcançáveis por `using`/namespace | só arquivos importados diretamente (`import`): não atravessa barrel nem olha o próprio arquivo; nunca função de topo nem `#privado` |
+| União ou interseção com várias declarações | n/a | `AMBIGUOUS` para cada declaração local |
+| `imports` | por uso de tipo ([ADR-0005](../../docs/ADRs/0005-imports-dotnet-por-uso-de-tipo.md)) | por `import` e `export ... from` de fonte do grafo, inclusive `import type` |
+| Atributos, `testCode`, nós de dados e `channel` | sim | não produz |
+
+PHP (`php-ast`) só emite `contains`, `method`, `imports` e `calls` e não mede os indicadores do extrator.
+
+### Hierarquia, dispatch e chamadas indiretas (`dotnet-ast` e `typescript-ast` ≥ 0.3.0)
+
+A tabela vale para as duas linguagens. Os detalhes que a seguem são do C# ([spec 002](../../docs/specs/002.dotnet-abstracoes-e-chamadas-indiretas.md)); os do TypeScript estão em [TypeScript](#typescript-typescript-ast--030).
 
 | Relação | Direção | Proveniência |
 | --- | --- | --- |
@@ -45,7 +63,7 @@ Hierarquia, `new T().M()` e interface → implementação existem desde a 0.2.0.
 | `implements` | classe/record/struct → interface local | idem |
 | `dispatches` interface → implementação | método de interface → implementação local | sempre `INFERRED`; uma aresta por par (interface, implementação), com evidência na declaração da classe implementadora ([ADR-0004](../../docs/ADRs/0004-evidencia-de-dispatches-por-implementador.md)) |
 | `dispatches` request → handler | método que entrega → `Handle` do handler | `INFERRED` com um handler local; `AMBIGUOUS` com mais de um ou id colapsado; uma aresta por par (chamador, `Handle`), com evidência na primeira chamada que recebe o request como primeiro argumento ou, sem nenhuma, na primeira ocorrência ([ADR-0004](../../docs/ADRs/0004-evidencia-de-dispatches-por-implementador.md)) |
-| `dispatches` method group | método que passa o callback → método referenciado | `INFERRED` com um alvo local; `AMBIGUOUS` com mais de um (sobrecarga, id colapsado); evidência na linha da expressão |
+| `dispatches` method group | método que passa o callback → método referenciado | `INFERRED` com um alvo local; `AMBIGUOUS` com mais de um (sobrecarga, id colapsado); uma aresta por ponto de referência, com evidência na linha da expressão |
 | `calls` sobre `new T(...)` e dentro de interpoladas | chamador → alvo | mesmas regras das chamadas comuns |
 
 - **Nenhum `dispatches` é `EXTRACTED`.** Quem filtra `EXTRACTED` recebe `inherits`/`implements` e as novas `calls` (`new T().M()`, furos de interpoladas), e nenhuma ligação candidata. **Quem não filtra** vê `dispatches` em `cg_get_neighbors`, `cg_query_graph` e `cg_shortest_path`, que atravessa porta → adaptador, entrada → handler e registro → callback. Trate esses saltos como candidatos, não como prova do que executa.
@@ -82,7 +100,7 @@ Hierarquia, `new T().M()` e interface → implementação existem desde a 0.2.0.
 
 ### Bloco de qualidade em `status()` / `cg_graph_status`
 
-`status().quality` existe só quando há documento. É aditivo: os campos atuais do status e o envelope não mudam. O `rebuild` recalcula só `stats.nodeCount`/`edgeCount` e mantém o resto do `stats` do extrator. Campo ausente = não medido (os extratores TypeScript e PHP não produzem os campos do extrator).
+`status().quality` existe só quando há documento. É aditivo: os campos atuais do status e o envelope não mudam. O `rebuild` recalcula só `stats.nodeCount`/`edgeCount` e mantém o resto do `stats` do extrator. Campo ausente = não medido. O `typescript-ast` ≥ 0.3.0 preenche `unresolvedBases`, `unresolvedCalls`, `dispatchLinks`, `methodsWithoutCalls` e `interfaceMethodsWithoutImplementation`; os demais campos do extrator são só do `dotnet-ast`, e o PHP não preenche nenhum.
 
 | Campo | Origem | Significado |
 | --- | --- | --- |
@@ -92,12 +110,12 @@ Hierarquia, `new T().M()` e interface → implementação existem desde a 0.2.0.
 | `dispatchLinks` | extrator | arestas `dispatches` emitidas (interface → implementação + request → handler + method group) |
 | `methodsWithoutCalls` | extrator | métodos sem `calls` nem `dispatches` de entrada, por motivo (abaixo); cada motivo traz `count` e até 10 `sampleIds` |
 | `interfaceMethodsWithoutImplementation` | extrator (`stats`, mesmo nome); sem ele, derivado das arestas | portas sem implementação: membros de instância de interface sem `dispatches` de saída (`static` fora), inclusive de interfaces sem nenhuma relação local; `count` + até 10 `sampleIds`. O derivado só enxerga interfaces com alguma aresta `implements`/`inherits` e traz até 10 ids ordenados |
-| `namespaceImportsSkipped` | extrator (≥ 0.4.0) | pares arquivo → arquivo que a expansão por namespace da 0.3.0 emitiria; todos deixaram de ser emitidos (não é a diferença para os imports novos) |
-| `unresolvedTypeUses` | extrator (≥ 0.4.0) | ocorrências de uso de tipo sem `imports` `EXTRACTED`, por motivo: `externalType`, `ambiguous` (ainda emite `AMBIGUOUS`), `blockedByAlias`, `blockedConservatively` |
-| `productionMethodsWithoutTestPath` | extrator (≥ 0.4.0) | métodos sem `testCode` que nenhum método de teste alcança por `calls`/`dispatches` (BFS multi-origem, from → to) dentro de `depth` saltos; `count`, `depth` e até 10 `sampleIds` ordenados. Alcance estrutural, não cobertura por execução |
-| `unresolvedPropertyAccesses` | extrator (≥ 0.5.0) | acessos a propriedade sem `reads`/`writes`, por motivo: `untypedReceiver`, `externalType`, `noLocalCandidate`; cada um com `count` e até 10 `sampleIds` (métodos que acessam). Critérios em [Dados](#dados-propriedades-tabelas-e-colunas-net-dotnet-ast--050) |
-| `unparsedSql` | extrator (≥ 0.5.0) | argumentos de comando SQL do Dapper sem `reads`/`writes`, por motivo: `dynamic` (concatenado, interpolado, `StringBuilder`), `unsupportedStatement` (não começa por DML), `parseError` (o parser tolerante não fecha); cada um com `count` e até 10 `sampleIds` (métodos que chamam). Sempre presente no `dotnet-ast` |
-| `unresolvedChannels` | extrator (≥ 0.6.0) | chamadas de publicação/consumo sem nó `channel`, por motivo: `configuration` (`IConfiguration`/options/settings, `GetValue`, `GetSection`, `GetValueAppSetting`, variável de ambiente), `parameter` (nome vem de parâmetro do método, ou de campo atribuído direto de parâmetro do construtor), `expression` (o resto); cada um com `count` e até 10 `sampleIds` (métodos que chamam). Critérios em [Mensageria e fronteira](#mensageria-e-fronteira-net-dotnet-ast--060) |
+| `namespaceImportsSkipped` | `dotnet-ast` ≥ 0.4.0 | pares arquivo → arquivo que a expansão por namespace da 0.3.0 emitiria; todos deixaram de ser emitidos (não é a diferença para os imports novos) |
+| `unresolvedTypeUses` | `dotnet-ast` ≥ 0.4.0 | ocorrências de uso de tipo sem `imports` `EXTRACTED`, por motivo: `externalType`, `ambiguous` (ainda emite `AMBIGUOUS`), `blockedByAlias`, `blockedConservatively` |
+| `productionMethodsWithoutTestPath` | `dotnet-ast` ≥ 0.4.0 | métodos sem `testCode` que nenhum método de teste alcança por `calls`/`dispatches` (BFS multi-origem, from → to) dentro de `depth` saltos; `count`, `depth` e até 10 `sampleIds` ordenados. Alcance estrutural, não cobertura por execução |
+| `unresolvedPropertyAccesses` | `dotnet-ast` ≥ 0.5.0 | acessos a propriedade sem `reads`/`writes`, por motivo: `untypedReceiver`, `externalType`, `noLocalCandidate`; cada um com `count` e até 10 `sampleIds` (métodos que acessam). Critérios em [Dados](#dados-propriedades-tabelas-e-colunas-net-dotnet-ast--050) |
+| `unparsedSql` | `dotnet-ast` ≥ 0.5.0 | argumentos de comando SQL do Dapper sem `reads`/`writes`, por motivo: `dynamic` (concatenado, interpolado, `StringBuilder`), `unsupportedStatement` (não começa por DML), `parseError` (o parser tolerante não fecha); cada um com `count` e até 10 `sampleIds` (métodos que chamam). Sempre presente no `dotnet-ast` |
+| `unresolvedChannels` | `dotnet-ast` ≥ 0.6.0 | chamadas de publicação/consumo sem nó `channel`, por motivo: `configuration` (`IConfiguration`/options/settings, `GetValue`, `GetSection`, `GetValueAppSetting`, variável de ambiente), `parameter` (nome vem de parâmetro do método, ou de campo atribuído direto de parâmetro do construtor), `expression` (o resto); cada um com `count` e até 10 `sampleIds` (métodos que chamam). Critérios em [Mensageria e fronteira](#mensageria-e-fronteira-net-dotnet-ast--060) |
 
 **Contadores de `unresolvedTypeUses`** (_hipótese_): por ocorrência e aproximados, porque a coleta é sintática. Parâmetros de tipo genérico (`T`) e propriedades com inicial maiúscula usadas como receptor (`Prop.Count`) contam como `externalType`. `blockedByAlias` conta só o bloqueio por alias (`using X = ...` ou `using static`); os outros bloqueios conservadores (vários namespaces no arquivo, diretivas condicionais, candidato fora do layout suportado) contam em `blockedConservatively`, um quarto motivo além dos três da spec. Uso que resolve para o próprio arquivo não conta.
 
@@ -105,14 +123,16 @@ Hierarquia, `new T().M()` e interface → implementação existem desde a 0.2.0.
 
 **Motivos de `unresolvedCalls`** (_hipótese_: critérios fixados na implementação, sem definição na spec):
 
-| Motivo | Quando |
-| --- | --- |
-| `externalType` | o tipo do receptor (declarado, estático ou `new T()`) está fora do checkout, ou `base.M` com base externa |
-| `untypedReceiver` | receptor sem tipo conhecido, membro de outra expressão (resultado de chamada, cadeia `?.`), ou receptor qualificado por alias que termina em `::` (`alias::M()`, `alias::T.M()`, `global::T.M()`) |
-| `noLocalCandidate` | tipo local (ou chamada sem receptor) que não declara o método, ou `base.M` com todos os candidatos descartados |
-| `discardedIncompatible` | havia homônimos, e o filtro de aplicabilidade descartou todos |
+| Motivo | C# | TypeScript |
+| --- | --- | --- |
+| `externalType` | o tipo do receptor (declarado, estático ou `new T()`) está fora do checkout, ou `base.M` com base externa | alvo ou tipo do receptor declarado fora do checkout (pacote ou lib), tipo ou import de pacote não encontrado, ou `super.m` com base externa |
+| `untypedReceiver` | receptor sem tipo conhecido, membro de outra expressão (resultado de chamada, cadeia `?.`), ou receptor qualificado por alias que termina em `::` (`alias::M()`, `alias::T.M()`, `global::T.M()`) | receptor `any`/`unknown` sem tipo externo declarado, ou chave computada (`x[k]()`) |
+| `noLocalCandidate` | tipo local (ou chamada sem receptor) que não declara o método, ou `base.M` com todos os candidatos descartados | alvo local que não é nó (callback em parâmetro ou variável, objeto literal, função de `namespace`), membro inexistente, ou nome global sem declaração (`describe()`) |
+| `discardedIncompatible` | havia homônimos, e o filtro de aplicabilidade descartou todos | idem |
 
-Chamadas a APIs externas (`Console.WriteLine`, `Task.FromResult`, `ILogger.Log*`) inflam `externalType`: um valor alto ali é esperado e não é lacuna do extrator. Lacuna do extrator aparece em `untypedReceiver` e, em parte, em `noLocalCandidate`.
+Só contam chamadas dentro de um nó `method`. No TypeScript, uma chamada que não nomeia o alvo (`f()()`, `import()`) não conta.
+
+Chamadas a APIs externas (`Console.WriteLine`, `ILogger.Log*`, `[].map`) inflam `externalType`: um valor alto ali é esperado e não é lacuna do extrator. Lacuna do extrator aparece em `untypedReceiver` e, em parte, em `noLocalCandidate`.
 
 **Motivos de `methodsWithoutCalls`** (_hipótese_: prioridade e critérios fixados na implementação). Um método recebe o primeiro motivo que se aplica, nesta ordem; um id colapsado é classificado uma vez, pelo motivo mais forte:
 
@@ -120,6 +140,15 @@ Chamadas a APIs externas (`Console.WriteLine`, `Task.FromResult`, `ILogger.Log*`
 2. `interfaceMemberWithoutCallers`: membro declarado numa interface.
 3. `implementationWithoutInbound`: implementação explícita; `override` de membro de base local; método `public` de instância de tipo com alguma base que não resolve (uma interface externa, como `IDisposable`, pode exigi-lo).
 4. `unexplained`: o resto, candidato a código morto (não provado). Método abstrato sem chamador fica aqui.
+
+No TypeScript, a ordem é a mesma e o critério muda:
+
+- `entrypoint`: decorator no próprio método com nome exportado `Get`, `Post`, `Put`, `Patch`, `Delete`, `All`, `MessagePattern`, `EventPattern`, `Cron`, `Interval`, `Timeout` ou `OnEvent` (alias de import e namespace contam); função de topo `main` ou `bootstrap`; override de membro que nenhuma base local declara, com a palavra `override` ou visto pelo checker na base externa.
+- `implementationWithoutInbound`: override de membro de base local, ou membro público de instância de classe com algum item não resolvido na lista de bases.
+- **Acessores ficam fora do indicador:** a leitura e a atribuição deles não são medidas. No .NET, propriedades são nós `property` e também não entram.
+- Callbacks de teste (`it`, `describe`) não são nós. Declarações nomeadas de um arquivo de teste são classificadas como as outras.
+
+Nas duas linguagens, um método chamado só de construtor ou inicializador de campo aparece sem chamada; no TypeScript, também a função chamada ou registrada só no nível do módulo (`app.get("/", handler)`). Confira esses casos antes de tratar `unexplained` como código morto.
 
 ### Imports por uso, atributos e código de teste (.NET, `dotnet-ast` ≥ 0.4.0)
 
@@ -139,7 +168,7 @@ A 0.4.0 entrega a [spec 003](../../docs/specs/003.dotnet-atributos-e-imports-por
 - **Conta como uso:** tipo de parâmetro, retorno, propriedade, campo e variável (inclusive `foreach (T x in ...)` e `catch (T)` sem variável); lista de bases e argumento genérico; `new T`, receptor estático, `typeof`, `nameof`, `default(T)`, cast, `is`/`as` e atributo (`[Auditado]` local liga ao arquivo do atributo). A busca de nome é a da hierarquia (namespace, usings, `global::`, aridade genérica). Palavras-chave (`string`, `object`, `var`) não contam.
 - **Fora do coletor:** argumentos genéricos de chamada (`M<T>()`) e restrições `where T : X`.
 - **Uma aresta por par de arquivos,** com evidência na primeira linha de uso. Se o mesmo par tem uso `EXTRACTED` e `AMBIGUOUS`, vence `EXTRACTED`, com evidência no primeiro uso certo (_hipótese_).
-- `imports_from` e os imports de TypeScript e PHP não mudam.
+- `imports_from` e os imports de TypeScript e PHP não mudam com esta regra.
 
 **Atributos no nó**
 
@@ -242,10 +271,37 @@ A 0.6.0 entrega a [spec 005](../../docs/specs/005.mensageria-e-fronteira-entre-r
 - **Nome de fronteira:** `channel:destino/nome` → `boundaryName` `destino/nome` (minúsculas); `table:NOME` → `NOME` (maiúsculas), com `owner` à parte. O `channel` não tem arquivo dono; a `location` aponta para a primeira evidência.
 - **Casamento entre grafos** (uma implementação, `matchBoundaryNodes` em `src/codegraph/graph-set.ts`, usada pelo caminho, pela consulta de ponto e pelos indicadores): nome sem diferenciar maiúsculas; nome completo igual → `INFERRED`; destino de fila só de um lado → `AMBIGUOUS`; tabela com owners explícitos e diferentes não casa, owner só de um lado → `AMBIGUOUS`. Calculado na consulta: nunca vira `GraphEdge`, artefato ou `links:` (Q13).
 
-### Sobrecarga TypeScript (`typescript-ast` ≥ 0.2.0)
+### TypeScript (`typescript-ast` ≥ 0.3.0)
 
-Assinaturas + implementação de um método são **um** nó `method` (e uma aresta `method`), ancorado na implementação ou, sem corpo, na primeira assinatura. Nenhum documento TypeScript tem ids de nó repetidos. Homônimos de classes diferentes no mesmo arquivo continuam colapsando no mesmo id e saem `AMBIGUOUS`.
-- **Limites:** C# e PHP são scans estruturais, não compiladores ([ADR-0001](../../docs/ADRs/0001-extracao-sintatica-sem-roslyn.md)). Ficam sem resolução semântica: aliases, extension methods, mais de um namespace por arquivo e expressões complexas. O checker TypeScript usa opções padrão e não carrega o tsconfig do consumidor.
+A 0.3.0 entrega a [spec 006](../../docs/specs/006.typescript-paridade-dotnet.md). Ids de nós que já existiam não mudam.
+
+**Nós**
+
+- `method`: métodos (inclusive `static` e abstratos), acessores, propriedades inicializadas com função, membros de interface chamáveis, funções de topo e `const`/`let` de topo inicializadas com função ([ADR-0003](../../docs/ADRs/0003-funcoes-de-topo-como-metodos.md)). `get`/`set` do mesmo nome são um nó. `#privado` entra no id sem o `#`.
+- **Sem nó:** membro com nome string ou computado, função dentro de `namespace`, método de objeto literal, `var f = () => {}`, classe ou função sem nome (`export default class {}`), class expression e construtor. Uma chamada a eles não gera aresta.
+- Colapsam num id: homônimos de classes diferentes, `x` e `#x`, `static` e de instância, e **interface e classe homônimas no mesmo arquivo** (declaration merging). As relações deles saem `AMBIGUOUS`; `dispatches` de interface continua `INFERRED`.
+
+**Imports e tsconfig**
+
+- Só o `tsconfig.json` da raiz do bound root e a cadeia de `extends` **dentro** dele são lidos; um `extends` para fora é ignorado e o resto vale. `references`, tsconfig aninhados e `jsconfig.json` não são lidos. Ausente ou malformado: opções padrão (NodeNext, sem `strict`).
+- Valem as opções de resolução de módulo (`paths`, `baseUrl`, `module`, `moduleResolution`...) e de tipos (`strict`, `lib`, `target`...). `include`, `files`, `exclude`, `types` e `allowJs` não: as fontes são todo `.ts`/`.tsx`/`.mts`/`.cts` fora de `node_modules` e `dist`. Cada diretório real entra uma vez, pelo caminho próprio; um import por link interno aponta para ele.
+- O tsconfig muda o resultado do checker. Por exemplo, `lib` sem `DOM` deixa `console` sem tipo (`@types` globais não são carregados), e a chamada passa de `externalType` para `untypedReceiver`.
+- O programa só lê dentro do bound root, pela localização real (links não escapam), e a lib padrão do TypeScript. Pacote instalado no `node_modules` do bound root é lido para tipos, sem virar nó.
+- Import de arquivo que não é fonte do grafo (`./data.json`, `./x.js` sem `.ts`, `dist/`) não gera aresta: toda ponta de aresta é um nó do documento. `import()`, `require` e `import x = require()` não geram `imports`.
+- **Fingerprint:** fontes (caminho + mtime), textos dos tsconfig lidos e, de cada `package.json` do bound root, só os campos que afetam a resolução (`name`, `type`, `exports`, `imports`, `main`, `types`, `typings`, `typesVersions`). `node_modules` fica fora: instalar ou atualizar um pacote não marca stale.
+
+**Chamadas e `dispatches`**
+
+- Decorators não contam como chamada do método que decoram.
+- **Resolvido, mas não certo:** nestes casos a chamada sai `AMBIGUOUS`, e o method group também:
+  - membro vindo de tipo mapeado (`Pick`, `Partial`, `Readonly`, `Remote<T>`), mesmo herdado ou em união/interseção: o valor pode ser outro objeto da mesma forma. Membro de classe genérica instanciada segue `EXTRACTED`;
+  - `let` de topo ou propriedade de classe inicializados com função e reatribuídos em qualquer fonte do checkout, inclusive por desestruturação. Sem reatribuição, segue `EXTRACTED`. Não contam: troca de um **método** (`this.m = this.m.bind(this)`), `Object.assign` e escrita por receptor `any`;
+  - função que dois módulos exportam para o mesmo barrel com `export *`: uma aresta para cada alvo. Uma **classe** nesse conflito ainda resolve para o primeiro módulo (o `tsc` já recusa esse barrel, TS2308).
+- **Interface → implementação:** exige `implements` explícito, direto ou por base ou interface local. O checker decide se o membro é atribuível ao da interface, e por isso uma implementação com menos parâmetros conta. Implementação só estrutural não é ligada.
+- **Comando → handler:** o handler é a classe que declara, ela mesma, `execute` ou `handle` (método herdado não conta) e recebe o comando como primeiro argumento genérico de uma base (`ICommandHandler<C>`, qualquer nome) ou em um decorator de classe cujo nome exportado termina em `Handler` (`@CommandHandler(C)`, `@EventsHandler(C, D)`). O comando é uma classe ou interface local, ou um type alias que leva a uma delas, reconhecida pela declaração, nunca pela forma: alias de objeto literal (`type C = { id: number }`) não liga. _Hipótese:_ os checkouts-alvo usam o CQRS do NestJS.
+- **Method group:** referência passada como argumento (também de `new`), em `m.bind(...)`, atribuída a propriedade, em atributo JSX ou em propriedade de objeto literal entregue assim. Variável local, leitura de acessor e receptor sem tipo não ligam. Registro em construtor ou no nível do módulo não gera ligação, porque não há método de origem.
+
+**Fora do escopo:** `.js`/`.jsx`, componentes JSX como nós, nós para tipos externos, enum e type alias, protótipos e a leitura do container de DI.
 
 ## Paginação de `cg_query_graph`
 

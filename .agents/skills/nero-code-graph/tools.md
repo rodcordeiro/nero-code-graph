@@ -89,7 +89,7 @@ does not aggregate the calls of its methods. First get the class's outgoing
 `method` edges, then query the resulting method IDs with the `calls` filter.
 Class neighbors without that filter can include these structural membership edges.
 
-### Hierarchy and dispatch (C#)
+### Hierarchy and dispatch (C#, and TypeScript since `typescript-ast` 0.3.0)
 
 - `inherits` (heir → base, interface → extended interface) and `implements`
   (class → interface) are `EXTRACTED` when the base resolves to one local type.
@@ -102,8 +102,10 @@ Class neighbors without that filter can include these structural membership edge
     whose base list has the request as first generic argument and that declares `Handle`;
   - method passing a method group (`ConsumeAsync(queue, Process)`, `this.M`, typed
     `obj.M`, static `Type.M`, `event += Handler`) → the referenced method. `INFERRED`
-    with one target, `AMBIGUOUS` with overloads. Locals, parameters, fields, properties,
+    with one target, `AMBIGUOUS` with overloads (TypeScript overloads are one node). Locals, parameters, fields, properties,
     `nameof` and untyped receivers produce nothing.
+- TypeScript handlers declare their own `execute` or `handle`, and may name the command in a class
+  decorator ending in `Handler` (`@CommandHandler(Cmd)`). Interface links need an explicit `implements`.
 - To find the adapters behind a port: `cg_get_neighbors({ nodeId: <interface method>,
   direction: "outgoing", relationFilter: ["dispatches"] })`. `cg_shortest_path` crosses
   `dispatches`, so a path from a controller or task to a concrete repository can contain
@@ -243,13 +245,15 @@ cg_shortest_path({ sourceId: "cupom::method:src/Carga.cs#Publicar", targetId: "l
   the declared/assigned type (`IConfiguration`, `IOptions<T>` and `o.Value` → `configuration`; field
   assigned from a constructor parameter → `parameter`), the identifier name only when no type is known.
 
-Fields filled by the extractor are absent for TypeScript and PHP graphs (not measured).
+An absent field was not measured. `typescript-ast` >= 0.3.0 fills `unresolvedBases`, `unresolvedCalls`,
+`interfaceMethodsWithoutImplementation`, `dispatchLinks` and `methodsWithoutCalls` (accessors left out);
+PHP fills none.
 The reason criteria are hypotheses; see `.agents/references/contracts.md`.
 
 ### Extractor resolution limits and upgrades
 
 Rebuild artifacts created by older extractor versions or `schemaVersion` 1 (current: `dotnet-ast`
-0.6.0, `typescript-ast` 0.2.0, `php-ast` 0.1.1, `schemaVersion` 2). Extractor ID/version drift marks the artifact stale even when the
+0.6.0, `typescript-ast` 0.3.0, `php-ast` 0.1.1, `schemaVersion` 2). Extractor ID/version drift marks the artifact stale even when the
 consumer's source fingerprint is unchanged. Strict freshness refuses it until
 rebuild (unless `allowStale` is explicitly requested).
 
@@ -270,9 +274,14 @@ rebuild (unless `allowStale` is explicitly requested).
   literal argument types, or are omitted. Canonical v1 IDs still collapse
   same-name methods within a file; such destination collisions stay ambiguous.
 - TypeScript: an overloaded method (signatures + implementation) is one node.
-  Compiler-resolved indexed methods can be confirmed; unresolved
-  receivers use ambiguous import-reachable candidates. Compiler options are
-  conservative defaults; consumer tsconfig aliases are not loaded.
+  The compiler's checker resolves targets through barrels, tsconfig aliases, interfaces,
+  `super` and return types; unresolved receivers use ambiguous import-reachable candidates.
+  `inherits`, `implements` and `dispatches` (interface -> implementation, command -> handler,
+  method group) follow the C# guarantees. Top-level functions are method nodes.
+- TypeScript: only the root `tsconfig.json` and its `extends` chain inside the bound root are read
+  (no `references`, no nested tsconfig). Members with string/computed names, functions inside a
+  `namespace` and object-literal methods have no node. Calls in constructors and at module level
+  have no caller, so no edge.
 - PHP: simple typed properties and explicit static class receivers can resolve;
   unsupported/dynamic receivers use ambiguous include-reachable candidates.
 
