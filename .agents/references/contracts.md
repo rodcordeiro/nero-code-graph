@@ -98,6 +98,8 @@ A tabela vale para as duas linguagens. Os detalhes que a seguem são do C# ([spe
 
 - Os homônimos candidatos de uma chamada com receptor não resolvido (tipo externo, sem tipo, binding que sombreia) só saem `AMBIGUOUS` se a aridade cabe (opcionais e `params` contam; o `this` de extension method vem do receptor), se a chamada com argumentos genéricos explícitos tem candidato genérico, e se a classificação de tipos de `base.M(...)` não os descarta. Sem candidato restante: nenhuma aresta, conta em `unresolvedCalls.discardedIncompatible`.
 
+**Diretivas:** desde o `dotnet-ast` 0.6.1, `#region` e `#endregion` não afetam a resolução ([spec 007](../../docs/specs/007.dotnet-ambiguidade-de-chamadas.md)). As outras ainda são lidas como código: uma atribuição logo depois de `#pragma`, `#nullable`, `#if`, `#elif`, `#else` ou `#endif` pode virar uma declaração falsa, e o receptor sai `AMBIGUOUS` ou com o tipo errado.
+
 **Limites que continuam sem aresta:** delegates guardados em variável (`Func<...> f = M; f()`), tipo de retorno de métodos externos, cadeias (`new T().P.M()`, `F(x).M()`, `?.`), extension methods (só candidatos `AMBIGUOUS` por nome), despacho virtual em tempo de execução, `base(...)` de construtor e a chamada real feita dentro da API externa que recebe o callback.
 
 ### Bloco de qualidade em `status()` / `cg_graph_status`

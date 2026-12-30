@@ -1,9 +1,14 @@
+/** `#region`/`#endregion` directive with its title. In C# code, `#` only ever starts a directive. */
+const REGION = /#[ \t]*(?:region|endregion)\b[^\r\n]*/y;
+
 /**
  * Strip string/verbatim/raw literals and comments so the regex structure scan
  * does not treat quoted class/method names as declarations. The code inside
  * the holes `{...}` of interpolated strings (regular, verbatim, raw with one or
  * more `$`) is kept, so its calls are read like any other code; only literal
- * text, escaped braces, alignment and format are blanked. Output has the same
+ * text, escaped braces, alignment and format are blanked. `#region`/`#endregion`
+ * lines are blanked too: a title is free text and would read as code. Other
+ * directives are kept (callers look for `#if`). Output has the same
  * length and line breaks as the input. Does not store literals.
  *
  * Pure function: same input, same output; no I/O.
@@ -44,6 +49,15 @@ export function maskLiterals(text: string): string {
         blank(i, to);
         i = to;
         continue;
+      }
+      if (ch === "#") {
+        REGION.lastIndex = i;
+        const directive = REGION.exec(text);
+        if (directive) {
+          blank(i, i + directive[0].length);
+          i += directive[0].length;
+          continue;
+        }
       }
       const literal = stringAt(i);
       if (literal !== i) {

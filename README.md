@@ -70,6 +70,8 @@ stale até o rebuild; TypeScript e PHP não mudam.
 barrel, alias do `tsconfig.json` da raiz, interface, `super`), funções de topo e membros de interface como nós,
 hierarquia, `dispatches` e indicadores de qualidade ([spec 006](docs/specs/006.typescript-paridade-dotnet.md)).
 Artefatos de versões anteriores aparecem stale até o `cg_generate_graph`.
+`dotnet-ast` 0.6.1 corrige chamadas C# depois de `#region`/`#endregion`, que saíam duplicadas ou
+com o alvo errado ([spec 007](docs/specs/007.dotnet-ambiguidade-de-chamadas.md)). Regenere os grafos .NET.
 
 `cg_query_graph` retorna páginas de até 25 nós e 25 arestas por padrão
 (`limit`: 1–100). Use `payload.page.nextCursor` com a mesma pergunta para
