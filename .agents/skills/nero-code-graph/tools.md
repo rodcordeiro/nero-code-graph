@@ -253,7 +253,7 @@ The reason criteria are hypotheses; see `.agents/references/contracts.md`.
 ### Extractor resolution limits and upgrades
 
 Rebuild artifacts created by older extractor versions or `schemaVersion` 1 (current: `dotnet-ast`
-0.6.0, `typescript-ast` 0.3.0, `php-ast` 0.1.1, `schemaVersion` 2). Extractor ID/version drift marks the artifact stale even when the
+0.6.1, `typescript-ast` 0.3.0, `php-ast` 0.1.1, `schemaVersion` 2). Extractor ID/version drift marks the artifact stale even when the
 consumer's source fingerprint is unchanged. Strict freshness refuses it until
 rebuild (unless `allowStale` is explicitly requested).
 

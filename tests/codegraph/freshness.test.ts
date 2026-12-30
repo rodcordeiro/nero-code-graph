@@ -22,7 +22,7 @@ describe("freshness (stale + strict + V5)", () => {
     { id: "fake", version: "0.0.1" },
     // Spec 004 / ADR-0006: the stored golden v1 (same extractor id and version) is read by the
     // status and is stale because the active extractor produces schemaVersion 2.
-    { id: "dotnet-ast", version: "0.6.0", storedV1: true },
+    { id: "dotnet-ast", version: "0.6.1", storedV1: true },
   ])("marks extractor changes stale and requires rebuild for $id@$version", async ({ id, version, storedV1 }) => {
     const store = new MemoryGraphStore();
     const indexed = await new CodeGraph({
@@ -157,7 +157,7 @@ public class LegacyOrders {
     const after = await cg.status();
     expect(after.stale).toBe(false);
     expect(after.sourceFingerprint).not.toBe(before.sourceFingerprint);
-    expect(after.extractorVersion).toBe("0.6.0");
+    expect(after.extractorVersion).toBe("0.6.1");
     expect(await callers()).toEqual(["method:src/Api/LegacyOrders.cs#place", "method:src/Api/OrdersController.cs#create"]);
   });
 });

@@ -1190,7 +1190,7 @@ function nestedBindings(body: string, bodyStart: number): Binding[] {
  */
 export class DotnetAstExtractor implements Extractor {
   readonly id = "dotnet-ast";
-  readonly version = "0.6.0";
+  readonly version = "0.6.1";
 
   constructor(private readonly options: DotnetAstExtractorOptions) {}
 
